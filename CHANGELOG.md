@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Multi-selection now supports deleting the selected files from the server
 - Changing the server URL requires the new API key and clears the local Sent cache
 - Plain HTTP server URLs require explicit confirmation
+- The active connection is now a single V2 manifest with a UUID identity; URL and API key are admitted as one immutable snapshot by upload, deletion and sync
+- Existing installations are migrated conservatively: preferences and URL are pre-filled, the API key is requested once, and the legacy history is left untouched but no longer displayed
 
 ### Fixed
 
@@ -29,6 +31,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - Legacy or mixed-origin Sent entries are no longer selectable or deletable
 - Uploads and deletions are bound to the server shown when the action was confirmed
 - Concurrent sync results can no longer overwrite newer uploads or deletions
+- Bulk deletion now reports deleted, already absent, failed and not-attempted outcomes per file
+- Saving a connection applies the new view before changing autostart; an autostart plugin error no longer leaves the old connection displayed
 - ZIP creation propagates enumeration errors, rejects non-regular files and supports ZIP64 entries
 - Gokapi's structured file-too-large error and redirect responses are reported correctly
 - Temporary files use unique names and can only be removed through backend ownership
@@ -38,6 +42,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Authenticated API requests no longer follow HTTP redirects
 - Raw server error bodies and invalid download URLs are no longer exposed through IPC or stderr
+- Connection V2 stores the key only in slotted credential records bound to the exact URL and connection identity; the manifest and history never contain it
+- Keyring-unavailable fallback no longer requires deleting a keyring entry before writing the consented file
 - The unused frontend opener plugin/capability was removed
 - Updated Vitest to 5.1.2 and `zip` to 9.9.0 in response to dependency advisories
 - Release workflows use pinned action revisions and validate the tag, versions and required assets

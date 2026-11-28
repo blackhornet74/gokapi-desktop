@@ -55,11 +55,14 @@ The builds are **not signed** with an OS code-signing certificate:
 - End-to-end encrypted uploads (Gokapi encryption level 3) are not available through the API; use the Gokapi CLI.
 - On Linux, automatic updates work for the AppImage; the `.deb` package is updated manually.
 - On Linux without a Secret Service keyring, the app asks before storing the API key in a `0600` file.
+- The active connection is stored as one `connection-v2.json` manifest plus a credential record tied to the exact server URL and connection revision. The manifest never contains the key.
+- Existing installations are migrated conservatively: preferences and the server URL are kept, but the API key must be re-entered once because the old format cannot prove which server the global key belonged to. The legacy Sent cache is not shown; the new cache is rebuilt from the server after the first successful sync.
 - The Sent list mirrors the server and refreshes at the interval chosen in Settings (default one minute, manual option available); local-only removal is not available because the server is the source of truth.
 - Changing the server URL requires entering the API key for the new server and clears the local Sent cache; replacing the API key clears the cache as well.
 - Plain `http://` server URLs require explicit confirmation because the API key and file contents are not encrypted on the network; HTTPS is recommended.
 - Last-download times require the **Logs** permission on the API key; without it the app shows the download count only. Server log rotation can also remove older timestamps.
 - There is no post-upload editing of expiry, download limits or passwords; the upload queue is not persisted across restarts.
+- Bulk deletion reports four outcomes per file: deleted, already absent, failed, and not attempted after a connection change.
 - There is no telemetry, crash reporting or cloud sync.
 
 ## First run
@@ -69,7 +72,7 @@ The builds are **not signed** with an OS code-signing certificate:
 3. Optionally verify the connection: the wizard shows the server upload limit.
 4. Choose default expiry and download limit (5 days and unlimited by default), language and autostart.
 
-The API key is stored in the operating-system credential store (Windows Credential Manager, macOS Keychain, Secret Service on Linux). If no keyring is available, the app asks before falling back to a `0600` file in its data directory.
+The API key is stored in the operating-system credential store (Windows Credential Manager, macOS Keychain, Secret Service on Linux). If no keyring is available, the app asks before falling back to a `0600` file in its data directory. The fallback file contains the key and the connection identity; it is not encrypted at rest. The old global credential and legacy history files are left untouched but are never used by this version.
 
 ## Updates
 

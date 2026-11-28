@@ -2,20 +2,21 @@
 
 - **Revisione ricevuta:** `REVIEW.md`, commit `691917aae6e8a875d2284507754eab4a7fb108f2`.
 - **Validazione ricevuta:** `REVIEW_VALIDATION.md`, esito NON APPROVATO; commit validato `be4993cecdfb7e09e59d123ac3a038bb7fbfed7e`.
-- **Data della verifica:** 28 novembre 2026.
-- **Ambito:** verifica autonoma dei rilievi RV-01–RV-25, correzione dei due blocchi REG-01/RV-02/RV-03, test di regressione.
-- **Nota:** questo file non modifica `REVIEW.md` né `REVIEW_VALIDATION.md`. Le correzioni di questo ciclo sono nei commit successivi a `be4993c`; l'identificativo finale è comunicato nel messaggio di consegna.
+- **Arbitrato ricevuto:** `REVIEW_ARBITRATION.md`, decisione NON APPROVATO su `ca438cf`; piano approvato dall'utente in data 28 novembre 2026.
+- **Data della verifica:** 29 novembre 2026.
+- **Ambito:** verifica autonoma dei rilievi RV-01–RV-25, arbitrato REG-01/RV-02/RV-03/RV-06, migrazione approvata, correzioni bulk/autostart e test di regressione.
+- **Nota:** questo file non modifica `REVIEW.md`, `REVIEW_VALIDATION.md` né `REVIEW_ARBITRATION.md`. Le correzioni di questo ciclo sono nei commit successivi a `ca438cf`; l'identificativo finale è comunicato nel messaggio di consegna.
 
 ## Esito sintetico
 
 | ID | Esito della verifica | Stato della correzione |
 | --- | --- | --- |
 | RV-01 | Confermata | Corretta |
-| RV-02 | Confermata | Corretta: attivazione atomica di URL e chiave, con rollback |
-| RV-03 | Confermata | Corretta: generazione di connessione e cache legata al profilo |
+| RV-02 | Confermata | Corretta con connection-v2 e snapshot unico |
+| RV-03 | Confermata | Corretta con identità end-to-end e storico V2 |
 | RV-04 | Confermata | Corretta con avviso e conferma esplicita |
 | RV-05 | Confermata nelle condizioni | Parzialmente corretta |
-| RV-06 | Confermata | Corretta |
+| RV-06 | Confermata | Corretta: risultati etichettati con l'identità d'origine |
 | RV-07 | Confermata | Parzialmente corretta |
 | RV-08 | Parzialmente confermata (rischio potenziale) | Mitigata |
 | RV-09 | Parzialmente confermata (rischio potenziale) | Mitigata |
@@ -38,15 +39,19 @@
 
 Nessun rilievo è stato dichiarato corretto senza una verifica del codice o un test. Le correzioni che avrebbero richiesto un cambio sostanziale di architettura o di formato di storage non sono state applicate senza approvazione.
 
-## Aggiornamento post-validazione
+## Implementazione dell'arbitrato approvato
 
-La validazione `REVIEW_VALIDATION.md` ha bloccato il rilascio per due problemi. In questo ciclo sono stati corretti entrambi senza cambiare il formato di storage delle credenziali:
+Il piano in `REVIEW_ARBITRATION.md` è stato approvato dall'utente ed è stato implementato senza introdurre un gestore multi-profilo. La soluzione mantiene una sola connessione attiva e la associa in modo indivisibile alla credenziale.
 
-- **REG-01:** `openServer` non è più un hook condizionale; la vista principale viene montata e testata dopo bootstrap e dopo il completamento del wizard.
-- **RV-02:** URL, chiave e impostazioni vengono attivati da un unico comando backend `save_connection`, che valida l'URL prima di scrivere la chiave, salva prima la credenziale e ripristina la precedente se la persistenza delle impostazioni fallisce. Il controllo aggiornamenti non salva più la connessione.
-- **RV-03/RV-06:** ogni cambio di URL o chiave incrementa una generazione di connessione persistita e svuota la cache. Upload, delete e sync catturano la generazione e scartano i risultati se nel frattempo la connessione è cambiata. Le voci legacy o di altri server vengono scartate; il backend verifica che gli ID da cancellare appartengano alla cache corrente e la UI non consente selezioni miste.
-
-La chiave resta globale, ma l'attivazione è coerente e le operazioni non possono più leggere metà configurazione. Un archivio credenziali per profilo con migrazione non è necessario per chiudere il blocco e resta un'evoluzione futura.
+- **Connessione V2:** `connection-v2.json` contiene preferenze, URL normalizzato, revisione UUID e riferimento `{source, slot}`; non contiene mai la chiave.
+- **Credenziali a slot:** il record in keyring o file contiene chiave, URL e revisione insieme. Il keyring è preferito; il fallback file è scritto solo con consenso e senza richiedere la cancellazione di alcuna voce keyring. I nomi V2 sono distinti dai nomi legacy.
+- **Snapshot unico:** `AppState` detiene un `ConnectionSnapshot` immutabile con URL, chiave, fonte/slot e preferenze. `bootstrap`, upload, delete e sync non leggono URL e chiave separatamente: ammettono lo snapshot confrontando l'identità attesa.
+- **Commit atomico:** la rotazione prepara lo slot inattivo, verifica la rilettura esatta, sostituisce il manifesto e solo allora pubblica memoria/cache. Prima del commit resta attiva la connessione precedente; dopo la sostituzione del manifesto la nuova connessione è attiva anche dopo un riavvio.
+- **Migrazione conservativa:** senza manifesto V2 valido l'app non usa la chiave globale né `history.json`. Le preferenze legacy precompilano il wizard; l'utente riconferma l'URL e reinserisce la chiave una volta. I file legacy restano intatti.
+- **Storico V2:** `history-v2.json` è etichettato con l'identità dell'intera lista, anche vuota. Le scritture tardive o di identità diversa non possono pubblicare righe nella connessione attiva.
+- **Intento end-to-end:** picker, appunti, prompt ZIP, coda, upload, conferme delete e sync trasportano `{serverUrl, connectionRevision}`. Le risposte sono etichettate con l'identità d'origine e la UI le applica solo se coincidono con la vista corrente.
+- **Bulk delete:** ogni ID riceve uno stato disgiunto (`deleted`, `alreadyAbsent`, `failed`, `notAttempted`). La UI conta i gruppi restituiti e non deduce i successi.
+- **Autostart:** il commit Rust viene applicato prima; il plugin viene tentato separatato e un suo errore produce un avviso senza lasciare la vecchia vista né ripetere il salvataggio.
 
 ### REG-01 — Vista principale vuota e React #310
 
@@ -70,33 +75,35 @@ La chiave resta globale, ma l'attivazione è coerente e le operazioni non posson
 
 ### RV-02 — Cambio server e chiave globale
 
-- **Esito:** confermata. La validazione ha riprodotto il rischio: il comando Rust non riceveva prova della sostituzione della chiave e le due scritture separate potevano disallineare URL e credenziale.
-- **Decisione:** chiudere il blocco senza cambiare il formato di storage delle credenziali. Un unico comando backend `save_connection` applica impostazioni e chiave insieme; non è stato introdotto un archivio multi-profilo.
+- **Esito:** confermata dall'arbitrato. `save_connection` serializzava le scritture, ma i lettori potevano ancora acquisire URL, chiave e revisione in momenti diversi; il formato globale non provava l'associazione tra URL e chiave.
+- **Decisione:** implementare il piano approvato: una sola connessione attiva con identità `{serverUrl, connectionRevision}` e snapshot unico in Rust, senza gestore multi-profilo.
 - **Correzioni:**
-  - l'URL viene validato prima di qualsiasi scrittura della chiave;
-  - un cambio URL richiede una nuova chiave, e un'app senza alcuna chiave non può salvare una connessione vuota;
-  - la chiave viene salvata prima delle impostazioni; se la scrittura delle impostazioni fallisce, vengono ripristinate impostazioni e chiave precedenti;
-  - ogni cambio di URL o chiave incrementa la generazione di connessione e svuota la cache Sent;
-  - il pulsante «Controlla aggiornamenti» non salva più impostazioni o chiave e ha un esito separato.
-- **File:** `src-tauri/src/commands.rs`, `src-tauri/src/credentials.rs`, `src-tauri/src/state.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`, `src/components/SettingsDialog.tsx`, `src/components/Wizard.tsx`, `src/api.ts`, `src/types.ts`.
-- **Test:** test Rust `restores_settings_when_the_write_fails`; smoke test desktop con `save_connection` su impostazioni invariate, URL invalido e cambio URL senza chiave (`invalid_url`, `key_required`, nessuna modifica); test App per bootstrap/wizard.
-- **Aperti:** la chiave resta globale. Un archivio per profilo con migrazione è un'evoluzione futura, non necessaria per la coerenza richiesta; un ipotetico fallimento del ripristino della chiave viene comunque segnalato.
+  - `connection-v2.json` è l'autorità per preferenze, URL e revisione UUID;
+  - la chiave è memorizzata in uno slot keyring/file e il record contiene anche URL e revisione;
+  - `save_connection` valida l'URL, prepara lo slot inattivo, verifica la rilettura, sostituisce atomicamente il manifesto e pubblica il snapshot;
+  - la sostituzione del manifest è il punto di commit: prima resta attiva A, dopo è attiva B anche dopo un riavvio;
+  - il fallback file non richiede lettura o cancellazione keyring;
+  - le preferenze-only mantengono identità, credenziale e cache;
+  - «Controlla aggiornamenti» non salva la connessione.
+- **File:** `src-tauri/src/{commands,state,credentials}.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`, `src/components/{Wizard,SettingsDialog}.tsx`, `src/api.ts`, `src/types.ts`.
+- **Test:** `prepares_file_fallback_without_consentless_keyring_access`, `rejects_a_retry_after_the_connection_has_changed`, `preferences_preserve_identity_and_credential`, `a_committed_connection_survives_reopening_the_state`; App test bootstrap/wizard e autostart.
+- **Aperti:** un eventuale errore di filesystem dopo la sostituzione del manifest non può essere annullato remotamente; al riavvio la connessione pubblicata è quella attiva.
 
 ### RV-03 — Cancellazione non vincolata al profilo mostrato
 
-- **Esito:** confermata. La validazione ha evidenziato che il solo confronto URL non copriva il cambio di chiave, le voci legacy, le selezioni miste e i completamenti tardivi.
-- **Decisione:** introdurre una generazione di connessione e legare cache, upload, delete e sync alla stessa generazione; scartare le voci non verificabili.
+- **Esito:** confermata dall'arbitrato. Il confronto URL non distingueva account sullo stesso server, e i risultati tardivi potevano modificare la cache o la vista della nuova connessione.
+- **Decisione:** trasportare l'identità completa dall'intento utente fino al risultato, rendendola obbligatoria in IPC e React.
 - **Correzioni:**
-  - `HistoryEntry` include `serverUrl` e `connectionRevision`; `Bootstrap` espone la generazione corrente;
-  - all'avvio vengono scartate le voci legacy, quelle di un altro server o di una generazione precedente; la generazione è persistita nelle impostazioni e un `historySchema` forza una pulizia una tantum delle cache pre-identità;
-  - upload, delete e sync catturano la generazione, verificano che gli ID appartengano alla cache corrente e scartano i risultati se la connessione cambia;
-  - un upload che termina dopo un cambio connessione restituisce `stale_connection` e non inserisce la riga nella nuova cache;
-  - il backend rifiuta ID non presenti nello storico corrente (`stale_profile`);
-  - la UI filtra le voci per generazione/server e non consente selezioni miste o legacy;
-  - la selezione multipla usa il server delle righe selezionate.
-- **File:** `src-tauri/src/state.rs`, `src-tauri/src/commands.rs`, `src-tauri/src/gokapi.rs`, `src/App.tsx`, `src/api.ts`, `src/types.ts`, `src/history.ts`, `src/components/HistoryList.tsx`.
-- **Test:** test Rust `rejects_operations_from_a_previous_connection`, `drops_legacy_or_other_server_entries_on_startup`, `drops_pre_identity_cache_once`, `discards_a_sync_snapshot_after_a_mutation`; test frontend `currentHistory`; smoke test desktop con upload, `stale_profile` e delete corretto.
-- **Aperti:** le voci storiche legacy vengono scartate invece di essere migrate; un archivio per profilo non è stato introdotto.
+  - `UploadJob`, delete e sync richiedono `connectionRevision`;
+  - picker, appunti, prompt ZIP e coda catturano l'identità prima delle operazioni asincrone;
+  - la conferma delete usa l'identità copiata prima del dialogo, non quella corrente;
+  - il backend ammette un `ConnectionSnapshot` unico e verifica gli ID nella cache prima del primo HTTP;
+  - upload, delete e sync restituiscono risultati etichettati con l'identità d'origine e `stale` se non è più attiva;
+  - `history-v2.json` è accettato solo se la sua identità combacia con la connessione attiva;
+  - `HistoryList` viene rimontato per revisione, quindi le selezioni vecchie non sopravvivono e le selezioni miste sono impossibili.
+- **File:** `src-tauri/src/{commands,state,gokapi}.rs`, `src/{api,types,history}.ts`, `src/App.tsx`, `src/components/{HistoryList,UploadQueue}.tsx`, `src/App.test.tsx`, `src/history.test.ts`.
+- **Test:** Rust `accepts_only_the_record_and_history_of_the_active_identity`, `rejects_a_retry_after_the_connection_has_changed`; frontend stale sync/delete e `currentHistory`.
+- **Aperti:** un upload già ammesso su A può aver avuto effetto remoto su A; il risultato non viene attribuito a B né compensato su B.
 
 ### RV-04 — HTTP in chiaro senza consenso
 
@@ -109,31 +116,30 @@ La chiave resta globale, ma l'attivazione è coerente e le operazioni non posson
 
 ### RV-05 — Fallback della chiave e precedenza delle fonti
 
-- **Esito:** confermata nelle condizioni descritte; nessuna esposizione osservata.
-- **Decisione:** correggere i difetti locali senza cambiare il formato in chiaro del fallback (la cifratura nativa richiederebbe una scelta architetturale).
+- **Esito:** confermata; l'arbitrato ha inoltre accertato che il fallback precedente poteva richiedere l'accesso al keyring anche solo per cancellare una voce inesistente.
+- **Decisione:** mantenere il fallback file previo consenso, ma renderlo uno slot V2 esplicito e indipendente dal keyring.
 - **Correzioni:**
-  - scrittura atomica tramite file temporaneo e rename;
-  - permessi `0600` anche su un file esistente in Unix;
-  - rimozione del file temporaneo in caso di errore;
-  - errore di pulizia del fallback registrato invece di essere ignorato;
-  - test dei permessi e della scrittura atomica.
-- **File:** `src-tauri/src/credentials.rs`, `src-tauri/src/commands.rs`.
-- **Test:** test Rust `saves_the_fallback_key_atomically`.
-- **Aperti:** il fallback resta in chiaro; se il keyring perde la voce, un file residuo può tornare attivo. La precedenza a fonte unica e la cifratura del fallback richiedono una decisione architetturale.
+  - il record fallback contiene chiave, URL e revisione ed è scritto in modo atomico con permessi `0600` su Unix;
+  - il fallback non richiede lettura o cancellazione di voci keyring;
+  - la fonte attiva è indicata solo dal manifesto V2, quindi un vecchio file/keyring globale non può tornare attivo;
+  - i nomi V2 sono distinti dai file legacy.
+- **File:** `src-tauri/src/credentials.rs`, `src-tauri/src/commands.rs`, `src-tauri/src/state.rs`.
+- **Test:** `writes_and_rereads_a_file_record_exactly`, `simulates_an_unavailable_keyring_without_touching_files`, `prepares_file_fallback_without_consentless_keyring_access`.
+- **Aperti:** il fallback resta in chiaro su disco; la cifratura nativa resta un'evoluzione futura.
 
 ### RV-06 — Refresh che sovrascrive upload o delete
 
-- **Esito:** confermata.
-- **Decisione:** serializzare i refresh nel renderer e proteggere la cache backend con una revisione monotona; i risultati obsoleti vengono scartati.
+- **Esito:** confermata. L'arbitrato ha chiarito che la revisione proteggeva un risultato solo se l'identità d'origine era quella giusta.
+- **Decisione:** conservare la serializzazione dei refresh e aggiungere l'identità della connessione sia al comando sia alla risposta.
 - **Correzioni:**
   - un solo sync in volo con accodamento dell'ultima richiesta;
-  - generazione locale incrementata da upload/delete/bootstrap;
-  - `replace_history_if_unchanged` in Rust verifica sia la revisione dello storico sia la generazione di connessione;
-  - upload/delete incrementano la revisione e verificano la generazione al completamento;
-  - in caso di scarto, il frontend riceve la cache corrente e riprogramma il refresh.
-- **File:** `src/App.tsx`, `src-tauri/src/commands.rs`, `src-tauri/src/state.rs`.
-- **Test:** test Rust `discards_a_sync_snapshot_after_a_mutation`, `rejects_operations_from_a_previous_connection`; test App per la transizione di bootstrap.
-- **Aperti:** il fetch della lista e quello dei log restano due richieste separate; il commit backend è protetto, ma la latenza dei log non è stata ridotta (vedi RV-11).
+  - `sync_history` riceve la revisione attesa e ammette uno snapshot unico;
+  - `replace_history_if_current` verifica revisione mutazioni e identità connessione;
+  - un risultato non applicabile restituisce `history: null`, `logsAvailable: null` e `stale: true`, mai lo storico della connessione nuova;
+  - la UI applica lista vuota, warning e toast solo se la vista corrente combacia con l'identità della richiesta.
+- **File:** `src/App.tsx`, `src-tauri/src/{commands,state}.rs`, `src/api.ts`, `src/types.ts`, `src/App.test.tsx`.
+- **Test:** `accepts_only_the_record_and_history_of_the_active_identity`; App test che mantiene la history quando sync è stale.
+- **Aperti:** il fetch della lista e quello dei log restano due richieste separate; la latenza dei log non è stata ridotta (vedi RV-11).
 
 ### RV-07 — File temporanei e collisioni clipboard
 
@@ -220,24 +226,25 @@ La chiave resta globale, ma l'attivazione è coerente e le operazioni non posson
 ### RV-15 — Validazione e diagnostica non uniformi
 
 - **Esito:** parzialmente confermata.
-- **Decisione:** correggere i casi concreti a basso rischio; rimandare la revisione del modello di errore del bulk delete e l'indicatore dell'ultimo sync.
+- **Decisione:** correggere i casi concreti a basso rischio e chiudere il contratto bulk delete richiesto dall'arbitrato.
 - **Correzioni:**
   - limite numerico intero e massimo applicato nella UI e nel comando Rust;
   - errori di picker, appunti e apertura portale mostrati separatamente;
   - `pasteEmpty` non viene più usato per gli errori di encoding;
-  - il bulk delete usa il server delle righe selezionate.
-- **File:** `src/numbers.ts`, `src/numbers.test.ts`, `src/App.tsx`, `src/components/SettingsDialog.tsx`, `src/components/Wizard.tsx`, `src/i18n.ts`, `src-tauri/src/commands.rs`.
-- **Test:** test `clampUploadLimit`, build, test Rust.
-- **Aperti:** il bulk delete restituisce ancora solo i nomi falliti senza codice; manca l'età dell'ultimo sync riuscito.
+  - bulk delete usa l'identità delle righe selezionate e restituisce quattro stati per ID;
+  - la UI conta i gruppi restituiti, non `richiesti − falliti`.
+- **File:** `src/numbers.ts`, `src/numbers.test.ts`, `src/App.tsx`, `src/components/SettingsDialog.tsx`, `src/components/Wizard.tsx`, `src/i18n.ts`, `src-tauri/src/commands.rs`, `src-tauri/src/gokapi.rs`.
+- **Test:** `clampUploadLimit`, `bulk_statuses_are_distinct`, `rejects_duplicate_bulk_ids_before_any_request`, test i18n `bulkDeleteSummary`.
+- **Aperti:** manca l'età dell'ultimo sync riuscito e una diagnostica più ricca dei quattro esiti.
 
 ### RV-16 — Copertura dei flussi principali
 
 - **Esito:** confermata.
-- **Decisione:** aggiungere test mirati alle correzioni effettuate, senza introdurre un framework UI o un server Gokapi di test in questa iterazione.
-- **Correzioni:** nuovi test Rust per redirect, file-too-large, profilo stale, revisione cache, credenziali, ZIP e symlink; nuovi test Vitest per history, numeri e URL.
-- **File:** `src-tauri/src/{gokapi,commands,state,credentials,zip}.rs`, `src/{history,numbers,url}.test.ts`, `src/{history,numbers,url}.ts`, `.github/workflows/ci.yml`.
-- **Test:** 21 test frontend in 8 file; 19 test Rust (il test symlink è Unix-only e viene eseguito in CI Linux).
-- **Aperti:** nessun test React di interazione, nessun contratto con un Gokapi locale, nessun test nativo multipiattaforma.
+- **Decisione:** aggiungere test mirati alle correzioni effettuate e all'arbitrato, usando store simulati e mount React controllati.
+- **Correzioni:** nuovi test Rust per redirect, file-too-large, connessione V2, fallback senza consenso, retry obsoleto, preferenze, migrazione ripetuta, riapertura, cache, rotazione stessa URL, upload/sync tardivi e bulk interrotto; nuovi test Vitest per history, numeri, URL, montaggio App, risultati stale e autostart.
+- **File:** `src-tauri/src/{gokapi,commands,state,credentials,zip}.rs`, `src/{history,numbers,url,i18n}.test.ts`, `src/App.test.tsx`, `src/{history,numbers,url}.ts`, `.github/workflows/ci.yml`.
+- **Test:** 25 test frontend in 8 file; 29 test Rust su Windows (30 su Linux con il test symlink).
+- **Aperti:** nessun contratto con un Gokapi locale reale, nessun test nativo multipiattaforma del keyring; le interruzioni sono simulate con closure deterministiche, non con un processo terminato forzatamente.
 
 ### RV-17 — Manifest e release incompleti
 
@@ -333,25 +340,25 @@ Ambiente: Windows x64, Node 26.13.1, npm 12.2.3, Rust 1.100.0, Cargo 1.100.0, Ta
 
 | Verifica | Esito |
 | --- | --- |
-| `npm test` | 8 file, 21 test superati (incluso mount di `App` e transizione wizard) |
+| `npm test` | 8 file, 25 test superati (bootstrap/wizard, sync/delete stale, bulk summary, autostart failure) |
 | `npm run build` | TypeScript e Vite superati |
 | `npm audit` | 0 vulnerabilità (produzione e sviluppo) |
 | `cargo fmt -- --check` | superato |
-| `cargo test` | 19 test superati (test symlink escluso su Windows, eseguito in CI Linux) |
+| `cargo test` | 29 test superati su Windows (30 su Linux con symlink) |
 | `cargo clippy --all-targets -- -D warnings` | superato |
 | `cargo audit` | 0 vulnerabilità; 6 warning di manutenzione/unsoundness |
 | YAML workflow | parsing riuscito |
 | Simulazione manifest release | asset completi accettati; asset macOS mancante rifiutato |
 | Smoke test browser di produzione | vista principale renderizzata, nessuna eccezione React |
-| Smoke test desktop | upload, `stale_profile`, delete corretto, `save_connection` e file temporaneo arbitrario non eliminato |
+| Smoke test desktop migrazione | preferenze e URL precompilati, wizard di riconferma, nessuna chiave attivata, zero eccezioni |
 | `git diff --check` | superato |
 
-## Modifiche architetturali non effettuate in attesa di approvazione
+## Evoluzioni architetturali non effettuate
 
-1. **Archivio credenziali per profilo** (RV-02/RV-03): la connessione è ora attivata atomicamente e le operazioni sono legate alla generazione, quindi il blocco è chiuso senza cambiare il formato. Un archivio multi-profilo con migrazione resta un'evoluzione futura.
-2. **Raccolta incrementale dei log** (RV-11): richiede una cache dei timestamp per profilo, gestione della rotazione e una misurazione del carico; non è stata implementata senza dati.
+1. **Gestore multi-profilo selezionabile** (RV-02/RV-03): V2 garantisce una sola connessione attiva coerente; salvare/riprendere più profili come funzionalità utente resta un'evoluzione futura.
+2. **Raccolta incrementale dei log** (RV-11): richiede una cache dei timestamp per connessione, gestione della rotazione e una misurazione del carico; non è stata implementata senza dati.
 3. **Sostituzione di dipendenze non mantenute** (RV-25): la sostituzione di `chrono` e dello stack GTK/WebKit è un intervento ampio e potenzialmente incompatibile; resta monitorata.
 
 ## Stato finale
 
-Le correzioni non modificano i requisiti funzionali esistenti e non cambiano il formato delle credenziali. Le voci di cronologia aggiungono in modo retrocompatibile `serverUrl` e `connectionRevision`; le voci legacy vengono scartate al primo avvio dopo l'aggiornamento. Le correzioni sono contenute nei commit successivi a `be4993c`; non è stato effettuato push, tag o release.
+L'arbitrato approvato è stato implementato. Il formato attivo è `connection-v2.json` + record credenziale a slot + `history-v2.json`; i file legacy `settings.json`, `history.json`, la chiave globale e il fallback globale non vengono letti come connessione attiva. Le preferenze vengono conservate nella migrazione, la chiave va reinserita una volta e la visibilità dello storico legacy è sospesa fino al primo sync/upload della connessione confermata. Nessun file remoto viene cancellato dalla migrazione. Le correzioni sono nei commit successivi a `ca438cf`; non è stato effettuato push, tag o release.

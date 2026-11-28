@@ -94,7 +94,8 @@ In short:
 
 ```text
 React renderer → Tauri IPC → Rust commands → Gokapi HTTP API
-                         ├─ settings.json / history.json
+                         ├─ connection-v2.json + slotted credential record
+                         ├─ history-v2.json
                          ├─ OS credential store
                          ├─ local ZIP creation
                          └─ tray / notifications / updater
@@ -214,12 +215,12 @@ Tauri CLI 2.12.6.
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 8 test files, 21 tests passed (including App bootstrap/wizard transition) |
+| `npm test` | 8 test files, 25 tests passed (bootstrap/wizard, stale sync/delete, bulk summary, autostart failure) |
 | `npm run build` | TypeScript check and Vite production build passed |
 | `npm audit --omit=dev` | 0 production vulnerabilities reported |
 | `npm audit` (full) | 0 vulnerabilities reported after the Vitest 5 update |
 | `cargo fmt -- --check` | passed |
-| `cargo test` | 19 tests passed (lib), 0 in binaries |
+| `cargo test` | 29 tests passed on Windows (30 on Linux with the Unix symlink test) |
 | `cargo clippy --all-targets -- -D warnings` | passed |
 | CI run `46182406121` for `aba18fd` | frontend and rust jobs successful |
 | `cargo audit` | 0 vulnerabilities; 6 maintenance/unsoundness warnings remain (RV-25) |
@@ -278,9 +279,12 @@ Known product limitations and incomplete areas:
 - Uploads cap the local history at 100 entries, but a server sync replaces it
   with the full server list; the 100-entry cap is not a global invariant.
 - Builds are not OS code-signed; Linux `.deb` updates are manual.
-- The API key remains global rather than profile-scoped. Changing the server
-  URL requires the new key and clears the Sent cache, but full credential
-  isolation and migration are still open.
+- The V2 connection is single-profile: the active key is bound to one URL and
+  UUID revision, but there is no profile manager for switching between saved
+  accounts.
+- Migration deliberately hides the legacy local history until the confirmed
+  connection performs a successful sync or new upload; remote files are never
+  deleted.
 - `cargo audit` reports 6 maintenance/unsoundness warnings (chrono,
   proc-macro-error, zbus_names, zvariant, zvariant_derive and glib), with no
   fixed upgrade for most of them. No RustSec vulnerability was reported after
@@ -289,10 +293,11 @@ Known product limitations and incomplete areas:
 
 Test gaps:
 
-- No automated React component/UI tests, including the delete-confirm flow.
 - No automated test against a live or containerized Gokapi server.
-- Network failure, timeout, malformed-body and permission-denied paths are
-  mostly covered by code review rather than tests.
+- Network failure, timeout and malformed-body paths remain partly covered by
+  code review and error mapping rather than a simulated transport.
+- Native keyring behavior is not exercised in CI; file fallback and an
+  in-memory unavailable-keyring store are covered by Rust tests.
 - RustSec maintenance/unsoundness warnings remain for transitive Linux/GTK and
   chrono dependencies; see the known limitations above.
 
