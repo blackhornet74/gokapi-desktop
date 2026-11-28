@@ -56,6 +56,8 @@ The builds are **not signed** with an OS code-signing certificate:
 - On Linux, automatic updates work for the AppImage; the `.deb` package is updated manually.
 - On Linux without a Secret Service keyring, the app asks before storing the API key in a `0600` file.
 - The Sent list mirrors the server and refreshes at the interval chosen in Settings (default one minute, manual option available); local-only removal is not available because the server is the source of truth.
+- Changing the server URL requires entering the API key for the new server and clears the local Sent cache.
+- Plain `http://` server URLs require explicit confirmation because the API key and file contents are not encrypted on the network; HTTPS is recommended.
 - Last-download times require the **Logs** permission on the API key; without it the app shows the download count only. Server log rotation can also remove older timestamps.
 - There is no post-upload editing of expiry, download limits or passwords; the upload queue is not persisted across restarts.
 - There is no telemetry, crash reporting or cloud sync.
@@ -71,7 +73,7 @@ The API key is stored in the operating-system credential store (Windows Credenti
 
 ## Updates
 
-The app checks for updates at startup and every 24 hours. Updates are downloaded from GitHub Releases and verified with the embedded minisign public key. If an update fails, the current version keeps working; reinstall a previous release manually to roll back.
+The app checks for updates at startup and on request from Settings. Updates are downloaded from GitHub Releases and the package is verified with the embedded minisign public key; the `latest.json` manifest provides the signature but is not itself signed. If an update fails, the current version keeps working; reinstall a previous release manually to roll back.
 
 ### Signing key rotation
 
@@ -84,7 +86,7 @@ The update signing key is a maintainer secret. If it is rotated:
 
 ## Development
 
-Prerequisites: Node.js 22+, Rust stable, platform build dependencies for Tauri (WebView2 on Windows, `libwebkit2gtk-4.1-dev` and `libayatana-appindicator3-dev` on Linux, Xcode command line tools on macOS).
+Prerequisites: Node.js 22.12+, Rust 1.90+, platform build dependencies for Tauri (WebView2 on Windows, `libwebkit2gtk-4.1-dev` and `libayatana-appindicator3-dev` on Linux, Xcode command line tools on macOS).
 
 ```sh
 npm install
@@ -118,12 +120,13 @@ Required repository secrets:
 
 ## Data and privacy
 
-Settings and link history are stored as JSON in the app data directory. The API key is kept in the system credential store and never is written to the repository or sent anywhere except the configured Gokapi server. The app has no telemetry.
+Settings and link history are stored as JSON in the app data directory. The API key is kept in the system credential store and never is written to the repository or sent anywhere except the configured Gokapi server. Update checks contact GitHub Releases; no API key, file content or history is sent to GitHub. The app has no telemetry.
 
 ## Documentation
 
 - [Architecture and technical decisions](docs/ARCHITECTURE.md)
 - [Independent review hand-off and test evidence](docs/TECHNICAL_REVIEW.md)
+- [Response to the independent review](REVIEW_RESPONSE.md)
 - [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
 

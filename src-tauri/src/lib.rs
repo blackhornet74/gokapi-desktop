@@ -35,7 +35,6 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let data_dir = app
@@ -43,6 +42,7 @@ pub fn run() {
                 .app_config_dir()
                 .map_err(|error| format!("could not resolve app data directory: {error}"))?;
             app.manage(AppState::new(data_dir));
+            zip::cleanup_stale_temp();
 
             let open = MenuItem::with_id(app, "open", "Open Gokapi Desktop", true, None::<&str>)?;
             let upload = MenuItem::with_id(app, "upload", "Upload files…", true, None::<&str>)?;
@@ -110,6 +110,7 @@ pub fn run() {
             commands::remove_history,
             commands::sync_history,
             commands::paste_image,
+            commands::discard_temp,
             commands::prepare_archive,
             commands::open_portal
         ])

@@ -3,6 +3,8 @@ import { enable as enableAutostart, disable as disableAutostart } from "@tauri-a
 
 import * as api from "../api";
 import { formatBytes, translate } from "../i18n";
+import { clampUploadLimit } from "../numbers";
+import { isInsecureHttp } from "../url";
 import type { Language, ServerInfo } from "../types";
 
 interface Props {
@@ -26,6 +28,7 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
     translate(language, key, values);
 
   async function verify() {
+    if (isInsecureHttp(serverUrl) && !(await window.confirm(t("httpConfirm")))) return;
     setBusy(true);
     setError(null);
     try {
@@ -45,10 +48,17 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
       setError(t("errors.unauthorized"));
       return;
     }
+    if (isInsecureHttp(serverUrl) && !(await window.confirm(t("httpConfirm")))) return;
     setBusy(true);
     setError(null);
     try {
-      await api.saveSettings({ serverUrl, days, downloads, language, refreshSeconds: 60 });
+      await api.saveSettings({
+        serverUrl,
+        days: clampUploadLimit(days),
+        downloads: clampUploadLimit(downloads),
+        language,
+        refreshSeconds: 60,
+      });
       try {
         await api.saveApiKey(apiKey.trim(), false);
       } catch (failure) {
@@ -110,6 +120,9 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
                 onChange={(event) => setServerUrl(event.target.value)}
                 autoFocus
               />
+              {isInsecureHttp(serverUrl) && (
+                <span className="hint sync-warning">{t("httpWarning")}</span>
+              )}
             </label>
             <label>
               {t("apiKey")}
@@ -155,7 +168,7 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
                   min={0}
                   max={100000}
                   value={days}
-                  onChange={(event) => setDays(Math.max(0, Number(event.target.value) || 0))}
+                  onChange={(event) => setDays(clampUploadLimit(event.target.value))}
                 />
               </label>
               <label>
@@ -165,7 +178,7 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
                   min={0}
                   max={100000}
                   value={downloads}
-                  onChange={(event) => setDownloads(Math.max(0, Number(event.target.value) || 0))}
+                  onChange={(event) => setDownloads(clampUploadLimit(event.target.value))}
                 />
               </label>
             </div>

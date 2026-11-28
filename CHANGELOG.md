@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The server is the source of truth for Sent; local-only history removal was removed
 - Multi-selection now supports deleting the selected files from the server
+- Changing the server URL requires the new API key and clears the local Sent cache
+- Plain HTTP server URLs require explicit confirmation
 
 ### Fixed
 
@@ -21,6 +23,20 @@ All notable changes to this project are documented here. The format follows [Kee
 - Last-download lookup now sends `timestamp` as the HTTP header required by Gokapi
 - Files with unlimited time no longer show their upload date as an expiry date
 - Delete confirmation now waits for the asynchronous Tauri dialog before deleting
+- Uploads and deletions are bound to the server shown when the action was confirmed
+- Concurrent sync results can no longer overwrite newer uploads or deletions
+- ZIP creation propagates enumeration errors, rejects non-regular files and supports ZIP64 entries
+- Gokapi's structured file-too-large error and redirect responses are reported correctly
+- Temporary files use unique names and can only be removed through backend ownership
+- Settings are rolled back in memory when the settings file cannot be written
+
+### Security
+
+- Authenticated API requests no longer follow HTTP redirects
+- Raw server error bodies and invalid download URLs are no longer exposed through IPC or stderr
+- The unused frontend opener plugin/capability was removed
+- Updated Vitest to 5.1.2 and `zip` to 9.9.0 in response to dependency advisories
+- Release workflows use pinned action revisions and validate the tag, versions and required assets
 
 ## [0.1.0] - 2026-11-26
 

@@ -6,13 +6,34 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Validate the tag against the manifests
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node - <<'JS'
+          const fs = require("fs");
+          const tag = process.env.TAG.replace(/^v/, "");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const conf = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8"));
+          const cargo = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+          const cargoVersion = /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1];
+          const versions = { package: pkg.version, tauri: conf.version, cargo: cargoVersion };
+          for (const [name, version] of Object.entries(versions)) {
+            if (version !== tag) {
+              console.error(`${name} version ${version} does not match tag ${process.env.TAG}`);
+              process.exit(1);
+            }
+          }
+          JS
       - name: Ensure a single draft release exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -24,6 +45,8 @@ jobs:
 
   release:
     needs: prepare
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -51,18 +74,19 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
 
@@ -74,7 +98,7 @@ jobs:
 
       - run: npm ci
 
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -92,6 +116,8 @@ jobs:
   manifest:
     needs: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Build the update manifest from signed assets
         env:
@@ -102,6 +128,7 @@ jobs:
           set -euo pipefail
           release_id=$(gh api "repos/$REPO/releases" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -n1)
           test -n "$release_id"
+          gh api "repos/$REPO/releases/$release_id/assets" --jq '.[].name' > assets.txt
           mkdir -p sigs
           gh api "repos/$REPO/releases/$release_id/assets" --jq '.[] | "\(.id)\t\(.name)"' |
             while IFS=$'\t' read -r asset_id asset_name; do
@@ -112,12 +139,14 @@ jobs:
             done
           python3 - "$TAG" "$REPO" <<'PY'
           import datetime
+          import fnmatch
           import json
           import pathlib
           import sys
 
           tag, repo = sys.argv[1], sys.argv[2]
           sigs = pathlib.Path("sigs")
+          assets = set(pathlib.Path("assets.txt").read_text().splitlines())
 
           def signature(pattern):
               matches = list(sigs.glob(pattern))
@@ -144,13 +173,40 @@ jobs:
               if file is None:
                   continue
               asset = file.name[:-4]
+              if asset not in assets:
+                  sys.exit(f"signature without matching asset: {file.name}")
+              signature_text = file.read_text().strip()
+              if not signature_text:
+                  sys.exit(f"empty signature: {file.name}")
               platforms[platform] = {
-                  "signature": file.read_text().strip(),
+                  "signature": signature_text,
                   "url": f"https://github.com/{repo}/releases/download/{tag}/{asset}",
               }
 
-          if not platforms:
-              sys.exit("no signatures found")
+          required_platforms = {
+              "windows-x86_64",
+              "windows-aarch64",
+              "linux-x86_64",
+              "linux-aarch64",
+              "darwin-aarch64",
+          }
+          missing = sorted(required_platforms - platforms.keys())
+          if missing:
+              sys.exit(f"missing updater platforms: {', '.join(missing)}")
+
+          required_assets = {
+              "*x64-setup.exe": "windows x64",
+              "*arm64-setup.exe": "windows arm64",
+              "*amd64.AppImage": "linux x64 AppImage",
+              "*aarch64.AppImage": "linux arm64 AppImage",
+              "*amd64.deb": "linux x64 deb",
+              "*arm64.deb": "linux arm64 deb",
+              "*aarch64.app.tar.gz": "macOS arm64 app",
+              "*aarch64.dmg": "macOS arm64 dmg",
+          }
+          for pattern, label in required_assets.items():
+              if not any(fnmatch.fnmatch(asset, pattern) for asset in assets):
+                  sys.exit(f"missing release asset for {label}: {pattern}")
 
           manifest = {
               "version": tag.lstrip("v"),

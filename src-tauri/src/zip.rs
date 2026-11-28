@@ -46,14 +46,24 @@ fn add_entry(
         }
         let mut entries: Vec<_> = fs::read_dir(current)
             .map_err(|error| CommandError::io(format!("{}: {error}", current.display())))?
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.path())
-            .collect();
+            .map(|entry| {
+                entry
+                    .map(|entry| entry.path())
+                    .map_err(|error| CommandError::io(format!("{}: {error}", current.display())))
+            })
+            .collect::<Result<_, _>>()?;
         entries.sort();
         for entry in entries {
             add_entry(zip, root, &entry, token, options)?;
         }
         return Ok(());
+    }
+
+    if !metadata.is_file() {
+        return Err(CommandError::with_detail(
+            "unsupported",
+            format!("not a regular file: {}", current.display()),
+        ));
     }
 
     zip.start_file(name, options)
@@ -65,13 +75,29 @@ fn add_entry(
     Ok(())
 }
 
+pub fn work_dir() -> PathBuf {
+    let directory = std::env::temp_dir().join("gokapi-desktop");
+    let _ = fs::create_dir_all(&directory);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&directory, fs::Permissions::from_mode(0o700));
+    }
+    directory
+}
+
+pub fn cleanup_stale_temp() {
+    let _ = fs::remove_dir_all(work_dir());
+}
+
 pub fn zip_folder(source: &Path, token: &CancellationToken) -> Result<PathBuf, CommandError> {
     if token.is_cancelled() {
         return Err(CommandError::new("cancelled"));
     }
-    let destination = std::env::temp_dir().join(format!("gokapi-desktop-{}.zip", Uuid::new_v4()));
+    let destination = work_dir().join(format!("gokapi-desktop-{}.zip", Uuid::new_v4()));
     let options = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true)
         .unix_permissions(0o644);
 
     let result = (|| -> Result<PathBuf, CommandError> {
@@ -90,7 +116,7 @@ pub fn zip_folder(source: &Path, token: &CancellationToken) -> Result<PathBuf, C
 }
 
 pub fn temp_paste_path(file_name: &str) -> PathBuf {
-    std::env::temp_dir().join(file_name)
+    work_dir().join(file_name)
 }
 
 pub fn sanitize_archive_name(input: Option<&str>) -> String {
@@ -140,9 +166,10 @@ pub fn zip_sources(
     if sources.len() < 2 {
         return Err(CommandError::new("unsupported"));
     }
-    let destination = std::env::temp_dir().join(format!("gokapi-desktop-{}.zip", Uuid::new_v4()));
+    let destination = work_dir().join(format!("gokapi-desktop-{}.zip", Uuid::new_v4()));
     let options = SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
+        .large_file(true)
         .unix_permissions(0o644);
 
     let result = (|| -> Result<(PathBuf, String), CommandError> {
@@ -209,7 +236,7 @@ mod tests {
 
         let mut archive = zip::ZipArchive::new(fs::File::open(&archive_path).unwrap()).unwrap();
         let names: Vec<String> = (0..archive.len())
-            .map(|index| archive.by_index(index).unwrap().name().to_string())
+            .map(|index| archive.by_index(index).unwrap().name().unwrap().to_string())
             .collect();
         assert!(names.contains(&"a.txt".to_string()));
         assert!(names.contains(&"b.txt".to_string()));
@@ -250,5 +277,22 @@ mod tests {
         let fallback = sanitize_archive_name(Some("   "));
         assert!(fallback.starts_with("gokapi-"));
         assert!(fallback.ends_with(".zip"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_inside_a_folder() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("gokapi-zip-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("target.txt"), b"target").unwrap();
+        symlink(base.join("target.txt"), base.join("link.txt")).unwrap();
+
+        let token = CancellationToken::new();
+        let error = zip_folder(&base, &token).unwrap_err();
+        assert_eq!(error.code, "unsupported");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

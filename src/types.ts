@@ -16,6 +16,7 @@ export interface HistoryEntry {
   downloads?: number;
   lastDownload?: string | null;
   expiresAt?: string | null;
+  serverUrl?: string;
 }
 
 export interface SyncResult {
@@ -49,6 +50,7 @@ export interface UploadJob {
   name: string;
   isFolder: boolean;
   temporary: boolean;
+  serverUrl: string;
   options: UploadOptions;
 }
 

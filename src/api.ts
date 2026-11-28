@@ -125,14 +125,21 @@ export async function cancelUpload(id: string): Promise<void> {
   if (isDesktop) return invoke<void>("cancel_upload", { id });
 }
 
-export async function deleteRemote(id: string): Promise<HistoryEntry[]> {
-  if (isDesktop) return invoke<HistoryEntry[]>("delete_remote", { id });
+export async function discardTemp(path: string): Promise<void> {
+  if (isDesktop) return invoke<void>("discard_temp", { path });
+}
+
+export async function deleteRemote(id: string, _serverUrl: string): Promise<HistoryEntry[]> {
+  if (isDesktop) return invoke<HistoryEntry[]>("delete_remote", { id, serverUrl: _serverUrl });
   mockHistory = mockHistory.filter((entry) => entry.id !== id);
   return [...mockHistory];
 }
 
-export async function deleteRemoteMany(ids: string[]): Promise<BulkDeleteResult> {
-  if (isDesktop) return invoke<BulkDeleteResult>("delete_remote_many", { ids });
+export async function deleteRemoteMany(
+  ids: string[],
+  _serverUrl: string,
+): Promise<BulkDeleteResult> {
+  if (isDesktop) return invoke<BulkDeleteResult>("delete_remote_many", { ids, serverUrl: _serverUrl });
   const removed = new Set(ids);
   mockHistory = mockHistory.filter((entry) => !removed.has(entry.id));
   return { history: [...mockHistory], failed: [] };

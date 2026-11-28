@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { isEnabled } from "@tauri-apps/plugin-autostart";
 
 import * as api from "../api";
+import { clampUploadLimit } from "../numbers";
+import { isInsecureHttp, sameServerUrl } from "../url";
 import type { Bootstrap, Language, Settings } from "../types";
 
 interface Props {
@@ -37,14 +39,19 @@ export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
   }, []);
 
   async function save(checkNow: boolean) {
+    if (!sameServerUrl(serverUrl, boot.settings.serverUrl) && !apiKey.trim()) {
+      setError(t("errors.key_required"));
+      return;
+    }
+    if (isInsecureHttp(serverUrl) && !(await window.confirm(t("httpConfirm")))) return;
     setBusy(true);
     setError(null);
     try {
       await onSave(
         {
           serverUrl,
-          days: Math.max(0, days),
-          downloads: Math.max(0, downloads),
+          days: clampUploadLimit(days),
+          downloads: clampUploadLimit(downloads),
           language,
           refreshSeconds,
         },
@@ -79,6 +86,9 @@ export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
             value={serverUrl}
             onChange={(event) => setServerUrl(event.target.value)}
           />
+          {isInsecureHttp(serverUrl) && (
+            <span className="hint sync-warning">{t("httpWarning")}</span>
+          )}
         </label>
         <label>
           {t("replaceKey")}
@@ -106,7 +116,7 @@ export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
               min={0}
               max={100000}
               value={days}
-              onChange={(event) => setDays(Math.max(0, Number(event.target.value) || 0))}
+              onChange={(event) => setDays(clampUploadLimit(event.target.value))}
             />
           </label>
           <label>
@@ -116,7 +126,7 @@ export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
               min={0}
               max={100000}
               value={downloads}
-              onChange={(event) => setDownloads(Math.max(0, Number(event.target.value) || 0))}
+              onChange={(event) => setDownloads(clampUploadLimit(event.target.value))}
             />
           </label>
         </div>

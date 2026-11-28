@@ -3,6 +3,10 @@
 Status: ready for independent review. No new features or refactoring were
 introduced in this documentation change.
 
+The reviewer's findings and the point-by-point response are in
+[`REVIEW_RESPONSE.md`](../REVIEW_RESPONSE.md). This file records the state that
+was handed to the reviewer; the response records the subsequent corrections.
+
 Date: 2026-11-28.
 
 ## 1. What to review
@@ -110,27 +114,27 @@ All Gokapi HTTP traffic is in Rust. The renderer receives no API key from
 
 - React 19 / React DOM 19
 - Tauri API and plugins 2.x: autostart, clipboard-manager, dialog,
-  notification, opener, process, updater
-- TypeScript 5.8, Vite 6, Vitest 3 (dev/build/test)
+  notification, process, updater
+- TypeScript 5.8, Vite 6, Vitest 5 (dev/build/test)
 
 Verified resolved versions at hand-off include React 19.3.1, Vite 6.4.6,
-Vitest 3.2.7, TypeScript 5.8.3, Tauri CLI 2.12.6.
+Vitest 5.1.2, TypeScript 5.8.3, Tauri CLI 2.12.6.
 
 ### Rust (manifest ranges; exact versions in `src-tauri/Cargo.lock`)
 
 - `tauri` 2 with `tray-icon`
 - `tauri-plugin-*` 2 for single-instance, updater, process, notification,
-  autostart, dialog, opener and clipboard
+  autostart, dialog and clipboard
 - `reqwest` 0.12 with rustls, multipart, JSON and streaming
 - `tokio` 1, `tokio-util` 0.7, `futures-util` 0.3
 - `serde`/`serde_json`, `chrono`, `url`, `uuid`
 - `keyring` 3 with Apple, Windows and Secret Service backends
-- `zip` 2, `arboard` 3, `image` 0.25
-- Minimum Rust version declared: 1.77; local verification used Rust 1.100.0.
+- `zip` 9.9.0, `arboard` 3, `image` 0.25
+- Minimum Rust version declared: 1.90; local verification used Rust 1.100.0.
 
 ### Development prerequisites
 
-- Node.js 22+ (CI uses Node 22; local verification used Node 26.13.1)
+- Node.js 22.12+ (CI uses Node 22; local verification used Node 26.13.1)
 - Rust stable and Cargo
 - Tauri platform dependencies:
   - Windows: WebView2 and the Visual Studio build tools
@@ -200,7 +204,8 @@ test Gokapi instance and an API key with `Upload`, `View`, `Delete` and
 8. Delete one file and a multi-selection; cancel the dialog and confirm it
    leaves the file untouched; then confirm deletion.
 9. Change the refresh interval, restart the app and verify persistence.
-10. Remove the API key/URL and verify the wizard returns.
+10. Verify that an empty API-key field keeps the existing key and that an empty
+    server URL is rejected; there is no user-facing reset action.
 
 ## 8. Test evidence from this preparation
 
@@ -209,15 +214,15 @@ Tauri CLI 2.12.6.
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 4 test files, 13 tests passed |
+| `npm test` | 7 test files, 18 tests passed |
 | `npm run build` | TypeScript check and Vite production build passed |
 | `npm audit --omit=dev` | 0 production vulnerabilities reported |
-| `npm audit` (full) | 3 dev-tooling vulnerabilities: 1 moderate, 2 critical (Vitest/`@vitest/mocker`/`tinypool`); fix requires breaking Vitest 5 |
+| `npm audit` (full) | 0 vulnerabilities reported after the Vitest 5 update |
 | `cargo fmt -- --check` | passed |
-| `cargo test` | 10 tests passed (lib), 0 in binaries |
+| `cargo test` | 15 tests passed (lib), 0 in binaries |
 | `cargo clippy --all-targets -- -D warnings` | passed |
 | CI run `46182406121` for `aba18fd` | frontend and rust jobs successful |
-| `cargo audit` | not run; command is not installed in the local environment |
+| `cargo audit` | 0 vulnerabilities; 6 maintenance/unsoundness warnings remain (RV-25) |
 
 The live-server smoke tests from development (sync, log timestamp, unlimited
 expiry and delete confirmation) are not encoded as automated integration tests;
@@ -273,13 +278,13 @@ Known product limitations and incomplete areas:
 - Uploads cap the local history at 100 entries, but a server sync replaces it
   with the full server list; the 100-entry cap is not a global invariant.
 - Builds are not OS code-signed; Linux `.deb` updates are manual.
-- Full `npm audit` reports 3 vulnerabilities in dev/test tooling: 1 moderate
-  and 2 critical in Vitest/`@vitest/mocker`/`tinypool`. They are not part of
-  the shipped frontend bundle, but the automated test command runs them. The
-  suggested fix upgrades to Vitest 5 (breaking) and was not applied during
-  this documentation-only preparation.
-- README screenshots are current as of this review package and show the
-  unreleased UI, including the removal of local-history actions.
+- The API key remains global rather than profile-scoped. Changing the server
+  URL requires the new key and clears the Sent cache, but full credential
+  isolation and migration are still open.
+- `cargo audit` reports 6 maintenance/unsoundness warnings (chrono,
+  proc-macro-error, zbus_names, zvariant, zvariant_derive and glib), with no
+  fixed upgrade for most of them. No RustSec vulnerability was reported after
+  the `zip` 9.9.0 upgrade.
 - Current fixes are unreleased and the version fields remain `0.1.0`.
 
 Test gaps:
@@ -288,8 +293,8 @@ Test gaps:
 - No automated test against a live or containerized Gokapi server.
 - Network failure, timeout, malformed-body and permission-denied paths are
   mostly covered by code review rather than tests.
-- `cargo audit` was not available; Rust dependency advisories were not
-  independently checked in this run.
+- RustSec maintenance/unsoundness warnings remain for transitive Linux/GTK and
+  chrono dependencies; see the known limitations above.
 
 ## 11. Reviewer checklist
 

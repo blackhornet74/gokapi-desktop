@@ -71,25 +71,68 @@ pub fn save_file(state: &AppState, key: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let temporary = path.with_extension("tmp");
     #[cfg(unix)]
     {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let mut file = fs::OpenOptions::new()
             .create(true)
             .truncate(true)
             .write(true)
             .mode(0o600)
-            .open(&path)?;
+            .open(&temporary)?;
         file.write_all(key.as_bytes())?;
+        file.sync_all()?;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
     }
     #[cfg(not(unix))]
     {
-        fs::write(&path, key)?;
+        fs::write(&temporary, key)?;
+    }
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
     }
     Ok(())
 }
 
-pub fn delete_file(state: &AppState) {
-    let _ = fs::remove_file(file_path(state));
+pub fn delete_file(state: &AppState) -> std::io::Result<()> {
+    match fs::remove_file(file_path(state)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_the_fallback_key_atomically() {
+        let directory =
+            std::env::temp_dir().join(format!("gokapi-credentials-test-{}", uuid::Uuid::new_v4()));
+        let state = AppState::new(directory.clone());
+        fs::write(file_path(&state), b"old-key").unwrap();
+
+        save_file(&state, "new-key").unwrap();
+        assert_eq!(fs::read_to_string(file_path(&state)).unwrap(), "new-key");
+        assert!(!file_path(&state).with_extension("tmp").exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(file_path(&state))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        delete_file(&state).unwrap();
+        assert!(!file_path(&state).exists());
+        let _ = fs::remove_dir_all(directory);
+    }
 }

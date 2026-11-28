@@ -9,6 +9,7 @@ export interface QueueItem {
   isFolder: boolean;
   temporary: boolean;
   status: QueueStatus;
+  serverUrl: string;
   options: UploadOptions;
   sent: number;
   total?: number;

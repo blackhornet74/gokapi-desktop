@@ -10,6 +10,8 @@ import * as api from "./api";
 import { translate } from "./i18n";
 import { filterActivePaths } from "./dedupe";
 import { suggestArchiveName } from "./archive";
+import { clampUploadLimit } from "./numbers";
+import { sameServerUrl } from "./url";
 import type {
   Bootstrap,
   HistoryEntry,
@@ -65,6 +67,9 @@ export default function App() {
   const cancelledRef = useRef(false);
   const currentRef = useRef<{ key: string; uploadId: string } | null>(null);
   const availableRef = useRef<AvailableUpdate | null>(null);
+  const syncInFlight = useRef(false);
+  const syncQueued = useRef(false);
+  const historyVersion = useRef(0);
 
   const language: Language = boot?.settings.language === "it" ? "it" : "en";
   const refreshSeconds = boot?.settings.refreshSeconds ?? 60;
@@ -81,12 +86,24 @@ export default function App() {
   const refreshHistory = useCallback(
     async (manual = false) => {
       if (!api.isDesktop) return;
+      if (syncInFlight.current) {
+        syncQueued.current = true;
+        return;
+      }
+      syncInFlight.current = true;
       setSyncing(true);
+      const version = historyVersion.current;
       try {
         const result = await api.syncHistory();
-        setHistory(result.history);
-        setLogsAvailable(result.logsAvailable);
-        setSyncWarning(false);
+        if (version === historyVersion.current) {
+          setHistory(result.history);
+          setLogsAvailable(result.logsAvailable);
+          setSyncWarning(false);
+        } else {
+          // An upload or delete changed the local history while the request
+          // was in flight. Do not publish the older snapshot.
+          syncQueued.current = true;
+        }
       } catch (error) {
         const code = api.errorCode(error);
         if (code === "unauthorized" || code === "forbidden") {
@@ -96,7 +113,14 @@ export default function App() {
           showToast(t(`errors.${code}`));
         }
       } finally {
+        syncInFlight.current = false;
         setSyncing(false);
+        if (syncQueued.current) {
+          syncQueued.current = false;
+          window.setTimeout(() => {
+            void refreshHistory(false);
+          }, 0);
+        }
       }
     },
     [showToast, t],
@@ -107,6 +131,7 @@ export default function App() {
       const data = await api.bootstrap();
       setBoot(data);
       setHistory(data.history);
+      historyVersion.current += 1;
       setDays(data.settings.days);
       setDownloads(data.settings.downloads);
       setWizard(!data.keyPresent || !data.settings.serverUrl);
@@ -189,10 +214,12 @@ export default function App() {
           name: next.name,
           isFolder: next.isFolder,
           temporary: Boolean(next.temporary),
+          serverUrl: next.serverUrl,
           options: next.options,
         });
         patch(next.key, { status: "done", sent: next.size ?? 0 });
         links.push(result.entry.url);
+        historyVersion.current += 1;
         setHistory((current) => [result.entry, ...current]);
       } catch (error) {
         const code = api.errorCode(error);
@@ -200,6 +227,11 @@ export default function App() {
           status: code === "cancelled" ? "cancelled" : "failed",
           error: code,
         });
+        if (next.temporary) void api.discardTemp(next.path);
+        // The request may have reached the server even if the response was
+        // lost or rejected locally. Reconcile the Sent list instead of
+        // assuming the share does not exist.
+        void refreshHistory(false);
       }
     }
     runningRef.current = false;
@@ -232,6 +264,7 @@ export default function App() {
         isFolder: Boolean(item.isFolder),
         temporary: Boolean(item.temporary),
         status: "queued",
+        serverUrl: boot.settings.serverUrl,
         options,
         sent: 0,
         size: undefined,
@@ -270,26 +303,48 @@ export default function App() {
 
   const pickFiles = useCallback(async () => {
     if (!api.isDesktop) return;
-    const selection = await openDialog({ multiple: true, directory: false, title: t("chooseFiles") });
-    if (!selection) return;
-    const paths = Array.isArray(selection) ? selection : [selection];
-    requestUpload(
-      paths.map((path) => ({ path, name: path.split(/[\\/]/).pop() || path })),
-      currentOptions(),
-    );
+    try {
+      const selection = await openDialog({
+        multiple: true,
+        directory: false,
+        title: t("chooseFiles"),
+      });
+      if (!selection) return;
+      const paths = Array.isArray(selection) ? selection : [selection];
+      requestUpload(
+        paths.map((path) => ({ path, name: path.split(/[\\/]/).pop() || path })),
+        currentOptions(),
+      );
+    } catch {
+      showToast(t("pickFailed"));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestUpload, days, downloads, password, t]);
+  }, [requestUpload, days, downloads, password, showToast, t]);
 
   const pickFolder = useCallback(async () => {
     if (!api.isDesktop) return;
-    const selection = await openDialog({ multiple: false, directory: true, title: t("chooseFolder") });
-    if (!selection || Array.isArray(selection)) return;
-    requestUpload(
-      [{ path: selection, name: selection.split(/[\\/]/).filter(Boolean).pop() || selection, isFolder: true }],
-      currentOptions(),
-    );
+    try {
+      const selection = await openDialog({
+        multiple: false,
+        directory: true,
+        title: t("chooseFolder"),
+      });
+      if (!selection || Array.isArray(selection)) return;
+      requestUpload(
+        [
+          {
+            path: selection,
+            name: selection.split(/[\\/]/).filter(Boolean).pop() || selection,
+            isFolder: true,
+          },
+        ],
+        currentOptions(),
+      );
+    } catch {
+      showToast(t("pickFailed"));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestUpload, days, downloads, password, t]);
+  }, [requestUpload, days, downloads, password, showToast, t]);
 
   useEffect(() => {
     if (!api.isDesktop) return;
@@ -310,17 +365,23 @@ export default function App() {
       }
       requestUpload([{ path: image.path, name: image.name, temporary: true }], currentOptions());
     } catch {
-      showToast(t("pasteEmpty"));
+      showToast(t("pasteFailed"));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestUpload, days, downloads, password, showToast, t]);
 
   const cancelAll = useCallback(() => {
     cancelledRef.current = true;
+    const queuedTemporary = queueRef.current
+      .filter((item) => item.status === "queued" && item.temporary)
+      .map((item) => item.path);
     queueRef.current = queueRef.current.map((item) =>
       item.status === "queued" ? { ...item, status: "cancelled" } : item,
     );
     setQueue([...queueRef.current]);
+    for (const path of queuedTemporary) {
+      void api.discardTemp(path);
+    }
     if (currentRef.current) {
       void api.cancelUpload(currentRef.current.uploadId);
     }
@@ -349,23 +410,34 @@ export default function App() {
     async (entry: HistoryEntry) => {
       if (!(await window.confirm(t("deleteConfirm", { name: entry.name })))) return;
       try {
-        setHistory(await api.deleteRemote(entry.id));
+        setHistory(
+          await api.deleteRemote(
+            entry.id,
+            entry.serverUrl ?? boot?.settings.serverUrl ?? "",
+          ),
+        );
+        historyVersion.current += 1;
         showToast(t("deletedFromServer"));
       } catch (error) {
         showToast(t(`errors.${api.errorCode(error)}`));
+        if (api.errorCode(error) === "stale_profile") void refreshHistory(true);
       }
     },
-    [showToast, t],
+    [boot, refreshHistory, showToast, t],
   );
 
 
   const deleteSelected = useCallback(
-    async (ids: string[]) => {
+    async (ids: string[], selectedServer?: string) => {
       if (!ids.length) return;
       if (!(await window.confirm(t("bulkDeleteConfirm", { count: ids.length })))) return;
       try {
-        const result = await api.deleteRemoteMany(ids);
+        const result = await api.deleteRemoteMany(
+          ids,
+          selectedServer ?? boot?.settings.serverUrl ?? "",
+        );
         setHistory(result.history);
+        historyVersion.current += 1;
         void refreshHistory(false);
         if (result.failed.length) {
           showToast(
@@ -379,9 +451,10 @@ export default function App() {
         }
       } catch (error) {
         showToast(t(`errors.${api.errorCode(error)}`));
+        if (api.errorCode(error) === "stale_profile") void refreshHistory(true);
       }
     },
-    [refreshHistory, showToast, t],
+    [boot, refreshHistory, showToast, t],
   );
 
   const chooseZip = useCallback(
@@ -452,6 +525,10 @@ export default function App() {
   }, [t]);
 
   useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
+  useEffect(() => {
     if (!boot || !api.isDesktop) return;
     const timer = window.setTimeout(() => {
       void checkForUpdates(false);
@@ -461,10 +538,13 @@ export default function App() {
 
   const applySettings = useCallback(
     async (next: Settings, newKey: string, autostart: boolean) => {
-      await api.saveSettings(next);
-      if (newKey.trim()) {
+      const serverChanged = !sameServerUrl(next.serverUrl, boot?.settings.serverUrl ?? "");
+      if (serverChanged && !newKey.trim()) {
+        throw { code: "key_required" };
+      }
+      const persistKey = async (key: string) => {
         try {
-          await api.saveApiKey(newKey.trim(), false);
+          await api.saveApiKey(key, false);
         } catch (error) {
           if (api.errorCode(error) === "keyring_unavailable") {
             if (
@@ -474,11 +554,22 @@ export default function App() {
             ) {
               throw error;
             }
-            await api.saveApiKey(newKey.trim(), true);
+            await api.saveApiKey(key, true);
           } else {
             throw error;
           }
         }
+      };
+      if (serverChanged) {
+        // Save the new credential first: a failed key save must not switch the
+        // URL while the old key remains active. The backend clears the history
+        // cache when the URL changes.
+        await persistKey(newKey.trim());
+        cancelAll();
+      }
+      await api.saveSettings(next);
+      if (!serverChanged && newKey.trim()) {
+        await persistKey(newKey.trim());
       }
       if (api.isDesktop) {
         if (autostart) await enableAutostart();
@@ -486,7 +577,7 @@ export default function App() {
       }
       await load();
     },
-    [load, t],
+    [boot, cancelAll, load, t],
   );
 
   if (fatal) {
@@ -523,6 +614,15 @@ export default function App() {
     );
   }
 
+  const openServer = useCallback(async () => {
+    if (!boot) return;
+    try {
+      await api.openPortal(boot.settings.serverUrl);
+    } catch (error) {
+      showToast(t(`errors.${api.errorCode(error)}`));
+    }
+  }, [boot, showToast, t]);
+
   const serverHost = (() => {
     try {
       return new URL(boot.settings.serverUrl).host;
@@ -544,7 +644,7 @@ export default function App() {
           </div>
         </div>
         <div className="topbar-actions">
-          <button className="link" onClick={() => void api.openPortal(boot.settings.serverUrl)}>
+          <button className="link" onClick={() => void openServer()}>
             {t("openPortal")}
           </button>
           <button className="link" onClick={() => setSettingsOpen(true)}>
@@ -574,7 +674,7 @@ export default function App() {
                 max={100000}
                 value={days}
                 placeholder={t("daysUnit")}
-                onChange={(event) => setDays(Math.max(0, Number(event.target.value) || 0))}
+                onChange={(event) => setDays(clampUploadLimit(event.target.value))}
               />
             </label>
             <label>
@@ -585,7 +685,7 @@ export default function App() {
                 max={100000}
                 value={downloads}
                 placeholder={t("zeroUnlimited")}
-                onChange={(event) => setDownloads(Math.max(0, Number(event.target.value) || 0))}
+                onChange={(event) => setDownloads(clampUploadLimit(event.target.value))}
               />
             </label>
             <label className="grow">
@@ -634,7 +734,7 @@ export default function App() {
         t={t}
         onCopy={(entry) => void copyLink(entry.url)}
         onDelete={(entry) => void deleteRemote(entry)}
-        onBulkDelete={(ids) => void deleteSelected(ids)}
+        onBulkDelete={(ids, serverUrl) => void deleteSelected(ids, serverUrl)}
         onRefresh={() => void refreshHistory(true)}
         syncing={syncing}
         logsAvailable={logsAvailable}
@@ -678,7 +778,11 @@ export default function App() {
         />
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && (
+        <div className="toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

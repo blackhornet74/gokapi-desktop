@@ -101,18 +101,28 @@ pub fn normalize_server(input: &str) -> Result<Url, CommandError> {
 fn client(timeout: Duration) -> Result<reqwest::Client, CommandError> {
     reqwest::Client::builder()
         .timeout(timeout)
+        // The API key is sent in the custom `apikey` header. Reqwest only
+        // removes standard sensitive headers on cross-origin redirects, so a
+        // redirect could forward the key to a different host. API calls must
+        // use the canonical server URL instead.
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("gokapi-desktop/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| CommandError::with_detail("network", error.to_string()))
 }
 
+fn gokapi_error_code(body: &str) -> Option<i64> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("ErrorCode")?
+        .as_i64()
+}
+
 fn map_status(status: reqwest::StatusCode, body: &str) -> CommandError {
-    let detail = if body.trim().is_empty() {
-        None
-    } else {
-        Some(body.chars().take(300).collect::<String>())
-    };
+    let api_code = gokapi_error_code(body);
     let code = match status.as_u16() {
+        300..=399 => "redirect",
+        400 if api_code == Some(9) => "file_too_large",
         401 => "unauthorized",
         403 => "forbidden",
         404 => "not_found",
@@ -120,6 +130,16 @@ fn map_status(status: reqwest::StatusCode, body: &str) -> CommandError {
         408 | 504 => "timeout",
         500..=599 => "server",
         _ => "server",
+    };
+    // Do not forward raw proxy/server bodies through IPC or stderr: some
+    // proxies echo request metadata in error pages. Keep only bounded,
+    // non-sensitive diagnostic information.
+    let detail = match api_code {
+        Some(api_code) => Some(format!(
+            "HTTP {} (Gokapi error {api_code})",
+            status.as_u16()
+        )),
+        None => Some(format!("HTTP {}", status.as_u16())),
     };
     CommandError {
         code: code.to_string(),
@@ -272,11 +292,14 @@ pub async fn upload_path(
 
     let parsed: AddResponse = serde_json::from_str(&body)?;
     if parsed.result != "OK" {
-        return Err(CommandError::with_detail("server", body));
+        let detail = match gokapi_error_code(&body) {
+            Some(code) => format!("Gokapi error {code}"),
+            None => "Gokapi error".to_string(),
+        };
+        return Err(CommandError::with_detail("server", detail));
     }
-    let url = Url::parse(&parsed.file.url_download).map_err(|_| {
-        CommandError::with_detail("invalid_response", parsed.file.url_download.clone())
-    })?;
+    let url =
+        Url::parse(&parsed.file.url_download).map_err(|_| CommandError::new("invalid_response"))?;
     if !same_origin(&server, &url) {
         return Err(CommandError::with_detail(
             "invalid_response",
@@ -297,6 +320,7 @@ pub async fn upload_path(
         downloads: parsed.file.download_count,
         last_download: None,
         expires_at: expiry_timestamp(parsed.file.unlimited_time, parsed.file.expire_at),
+        server_url: Some(server.to_string()),
     })
 }
 
@@ -423,6 +447,7 @@ pub async fn list_history(server: &Url, key: &str) -> Result<ServerHistory, Comm
                 .get(&file.id)
                 .and_then(|seconds| iso_timestamp(*seconds)),
             expires_at: expiry_timestamp(file.unlimited_time, file.expire_at),
+            server_url: Some(server.to_string()),
         });
     }
     entries.sort_by(|left, right| right.time.cmp(&left.time));
@@ -560,6 +585,23 @@ Fri, 27 Nov 2026 12:00:00 UTC   [upload] third.zip, ID ghi789, uploaded by someo
     fn treats_a_null_file_list_as_empty() {
         assert!(parse_file_list("null").unwrap().is_empty());
         assert!(parse_file_list("[]").unwrap().is_empty());
+    }
+
+    #[test]
+    fn maps_gokapi_file_too_large_without_exposing_the_body() {
+        let error = map_status(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"Result":"error","ErrorMessage":"secret-token-abc","ErrorCode":9}"#,
+        );
+        assert_eq!(error.code, "file_too_large");
+        assert_eq!(error.detail.as_deref(), Some("HTTP 400 (Gokapi error 9)"));
+        assert!(!error.detail.unwrap().contains("secret-token-abc"));
+    }
+
+    #[test]
+    fn treats_redirects_as_errors() {
+        let error = map_status(reqwest::StatusCode::FOUND, "");
+        assert_eq!(error.code, "redirect");
     }
 
     #[test]

@@ -1,7 +1,11 @@
 # Architecture and technical decisions
 
-Status: review baseline for the unreleased changes after `v0.1.0`.
+Status: review hand-off for the unreleased changes after `v0.1.0`.
 Last updated: 2026-11-28.
+
+The independent reviewer's findings and the point-by-point response are in
+[`REVIEW_RESPONSE.md`](../REVIEW_RESPONSE.md). This document describes the
+current implementation after the review corrections.
 
 This document describes the current implementation. It is intentionally limited
 to facts that can be verified in the repository; it does not propose a redesign.
@@ -71,8 +75,9 @@ separate state library.
 ### OS integrations
 
 Tauri 2 plugins provide the tray, native dialogs, notifications, autostart,
-clipboard access, opening the server URL, single-instance behavior and signed
-updates. Capabilities are restricted to the main window in
+clipboard access, single-instance behavior and signed updates. Opening the
+saved server URL uses the Rust `opener` crate, not a renderer capability.
+Capabilities are restricted to the main window in
 `src-tauri/capabilities/default.json`.
 
 ## 4. Runtime flows
@@ -110,23 +115,26 @@ updates. Capabilities are restricted to the main window in
    a query parameter.
 4. Parses download log lines to derive the last download per file.
 5. Filters download URLs that are not same-origin with the configured server.
-6. Sorts by upload time and replaces the local cache.
+6. Sorts by upload time and replaces the local cache only if no upload,
+   deletion or newer sync changed it while the request was in flight.
 
 The server is the source of truth. Local-only removal was deliberately removed
 from the UI because the next sync would restore those entries.
 
 ### Delete
 
-`delete_remote` / `delete_remote_many` call `/api/files/delete` with the file
-ID in the `id` header, then remove the same IDs from the local cache. A 404
-with Gokapi error code 5 is treated as already deleted. Destructive actions are
-confirmed with the asynchronous Tauri dialog (`await window.confirm(...)`).
+`delete_remote` / `delete_remote_many` verify that the expected server URL
+matches the current settings, call `/api/files/delete` with the file ID in the
+`id` header, then remove the same IDs from the local cache. A 404 with Gokapi
+error code 5 is treated as already deleted. Destructive actions are confirmed
+with the asynchronous Tauri dialog (`await window.confirm(...)`).
 
 ### Updates
 
-The updater checks the GitHub Releases endpoint at startup and every 24 hours.
-The update manifest and artifacts are verified with the minisign public key
-embedded in `tauri.conf.json`. The private key and password exist only as
+The updater checks the GitHub Releases endpoint at startup and when requested
+from Settings. The update manifest and artifacts are verified with the minisign
+public key embedded in `tauri.conf.json`; the manifest supplies the package
+signature but is not itself signed. The private key and password exist only as
 GitHub Actions secrets and are not in the repository.
 
 ## 5. Data and persistence
@@ -138,7 +146,7 @@ GitHub Actions secrets and are not in the repository.
 | API key | OS credential store | Windows Credential Manager, macOS Keychain, Secret Service |
 | API key fallback | app config directory, `api-key` | Only after explicit consent; `0600` on Unix, inherited app-data permissions on Windows |
 | Upload queue | renderer memory | Not persisted across restarts |
-| Temporary archives/images | OS temporary directory | Removed after upload or cancellation |
+| Temporary archives/images | app-specific subdirectory of the OS temporary directory | Created with unique names, owned by the backend registry, removed after upload/cancel or at next startup |
 
 Writes use a temporary file plus rename. The API key is never written to the
 frontend after bootstrap and never included in history or settings JSON.
@@ -147,11 +155,15 @@ frontend after bootstrap and never included in history or settings JSON.
 
 - Server URLs are normalized; embedded credentials, query strings and
   fragments are rejected.
+- Authenticated API calls do not follow HTTP redirects, so the `apikey` header
+  cannot be forwarded to another origin.
 - Download URLs returned by the server must have the same origin as the
   configured server.
 - The portal command only opens the saved server URL.
-- ZIP creation rejects symlinks and sanitizes archive names; duplicate
-  top-level names are rejected.
+- ZIP creation rejects symlinks and non-regular files, and sanitizes archive
+  names; duplicate top-level names are rejected.
+- Temporary files are tracked by backend ownership; a renderer-supplied
+  `temporary` flag cannot delete an arbitrary path.
 - The API key is held by the Rust process after setup. The renderer sees it
   only while the user enters/verifies it in the wizard or settings dialog.
 - Tauri capabilities are scoped to the main window.
@@ -182,7 +194,10 @@ fallback and the UI warns. Delete must be a server action.
 after explicit user consent.
 **Why:** avoid keeping a reusable secret in plain application state or logs.
 **Consequences:** Linux without a Secret Service needs the fallback; the
-fallback file is protected by OS permissions, not encrypted at rest.
+fallback file is protected by OS permissions, not encrypted at rest. The
+credential is still global rather than profile-scoped; changing the server URL
+requires entering the new key, and the app clears the Sent cache on that
+change. Full per-server credential profiles are an open architectural item.
 
 ### ADR-004 — derive last-download time from server logs
 
@@ -227,6 +242,8 @@ codes and local logs.
 ## 8. Constraints
 
 - Gokapi 2.2 or newer, API enabled.
+- Rust 1.90 or newer (the declared and actually required minimum for the
+  resolved Tauri toolchain).
 - API key needs `Upload` and `View`; `Delete` for deletion and `Logs` for
   last-download times.
 - End-to-end encrypted uploads (Gokapi encryption level 3) are not supported
@@ -253,12 +270,15 @@ These are current limitations, not commitments to a roadmap.
    displays a warning; local-only cleanup actions were intentionally removed.
 8. **`remove_history` remains registered but is unused by the UI.** It is a
    cleanup candidate, not used by the current user flows.
-9. **No OS code signing.** Windows SmartScreen and macOS Gatekeeper warn on
-   first launch; Linux `.deb` updates are manual.
-10. **No automated UI/E2E tests.** Unit tests cover pure frontend helpers and
+9. **The API key is global, not per-server profile.** Changing the server URL
+   now requires the new key and clears the Sent cache, but full credential
+   isolation/migration is still open and requires an approved design.
+10. **No OS code signing.** Windows SmartScreen and macOS Gatekeeper warn on
+    first launch; Linux `.deb` updates are manual.
+11. **No automated UI/E2E tests.** Unit tests cover pure frontend helpers and
     Rust parsing/archive logic; the delete-confirm and live sync flows were
     smoke-tested manually.
-11. **No release has been published for the unreleased fixes.** `v0.1.0` is
+12. **No release has been published for the unreleased fixes.** `v0.1.0` is
     the latest published tag; the current branch is ahead of it.
 
 ## 10. References

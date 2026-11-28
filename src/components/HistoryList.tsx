@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { pruneSelection, toggleSelection } from "../dedupe";
 import { expiryState } from "../expiry";
+import { lastDownloadState } from "../history";
 import type { HistoryEntry } from "../types";
 
 interface Props {
@@ -9,7 +10,7 @@ interface Props {
   t: (key: string, values?: Record<string, string | number>) => string;
   onCopy: (entry: HistoryEntry) => void;
   onDelete: (entry: HistoryEntry) => void;
-  onBulkDelete: (ids: string[]) => void;
+  onBulkDelete: (ids: string[], serverUrl?: string) => void;
   onRefresh: () => void;
   syncing: boolean;
   logsAvailable: boolean;
@@ -50,6 +51,12 @@ export default function HistoryList({
 
   const toggleAll = () => setSelected(allSelected ? new Set() : new Set(ids));
   const selectedIds = [...selected];
+  const selectedEntries = entries.filter((entry) => selected.has(entry.id));
+  const selectedServer = selectedEntries.every(
+    (entry) => entry.serverUrl === selectedEntries[0]?.serverUrl,
+  )
+    ? selectedEntries[0]?.serverUrl
+    : undefined;
 
   return (
     <section className="ledger-panel history-panel">
@@ -80,7 +87,7 @@ export default function HistoryList({
           {selected.size > 0 && (
             <div className="row tight">
               <span className="count">{t("selectedCount", { count: selected.size })}</span>
-              <button className="link small danger" onClick={() => onBulkDelete(selectedIds)}>
+              <button className="link small danger" onClick={() => onBulkDelete(selectedIds, selectedServer)}>
                 {t("deleteSelected")}
               </button>
             </div>
@@ -96,11 +103,13 @@ export default function HistoryList({
             const count = entry.downloads ?? 0;
             const downloadsLabel =
               count === 1 ? t("downloadOne") : t("downloadsCount", { count });
-            const lastLabel = entry.lastDownload
-              ? t("lastDownload", { time: formatTime(entry.lastDownload) })
-              : count > 0 && !logsAvailable
-                ? "—"
-                : t("neverDownloaded");
+            const lastState = lastDownloadState(entry);
+            const lastLabel =
+              lastState === "known"
+                ? t("lastDownload", { time: formatTime(entry.lastDownload ?? "") })
+                : lastState === "unavailable"
+                  ? t("lastDownloadUnavailable")
+                  : t("neverDownloaded");
             const expiry = expiryState(entry.expiresAt);
             const expiryLabel =
               expiry === "none"
