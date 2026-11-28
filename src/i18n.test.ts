@@ -25,4 +25,19 @@ describe("translate", () => {
   it("falls back to the key for missing entries", () => {
     expect(translate("en", "missing.key")).toBe("missing.key");
   });
+
+  it("reports all bulk delete outcome groups", () => {
+    const counts = {
+      deleted: 1,
+      alreadyAbsent: 2,
+      failed: 3,
+      notAttempted: 4,
+    };
+    expect(translate("en", "bulkDeleteSummary", counts)).toBe(
+      "Deleted 1. Already absent: 2. Failed: 3. Not attempted: 4.",
+    );
+    expect(translate("it", "bulkDeleteSummary", counts)).toBe(
+      "Eliminati 1. Già assenti: 2. Non riusciti: 3. Non tentati: 4.",
+    );
+  });
 });

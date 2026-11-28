@@ -1,14 +1,19 @@
+#[cfg(test)]
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Mutex;
 
 use keyring::Entry;
-
-use crate::state::AppState;
+use serde::{Deserialize, Serialize};
 
 pub const SERVICE: &str = "io.github.blackhornet74.gokapi-desktop";
-const ACCOUNT: &str = "api-key";
+pub const SLOT_COUNT: u8 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum KeySource {
     Keyring,
     File,
@@ -23,94 +28,150 @@ impl KeySource {
     }
 }
 
-fn file_path(state: &AppState) -> PathBuf {
-    state.data_dir.join("api-key")
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredCredential {
+    pub api_key: String,
+    pub server_url: String,
+    pub connection_revision: String,
 }
 
-fn keyring_entry() -> Result<Entry, String> {
-    Entry::new(SERVICE, ACCOUNT).map_err(|error| error.to_string())
+pub trait CredentialStore: Send + Sync {
+    fn save(&self, source: KeySource, slot: u8, record: &StoredCredential) -> Result<(), String>;
+    fn load(&self, source: KeySource, slot: u8) -> Result<StoredCredential, String>;
 }
 
-pub fn load_keyring() -> Option<String> {
-    let entry = keyring_entry().ok()?;
-    match entry.get_password() {
-        Ok(key) if !key.trim().is_empty() => Some(key),
-        _ => None,
+pub struct SystemCredentialStore {
+    data_dir: PathBuf,
+}
+
+impl SystemCredentialStore {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self { data_dir }
     }
 }
 
-pub fn load_file(state: &AppState) -> Option<String> {
-    fs::read_to_string(file_path(state))
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-pub fn status(state: &AppState) -> (bool, Option<KeySource>) {
-    if load_keyring().is_some() {
-        return (true, Some(KeySource::Keyring));
-    }
-    if load_file(state).is_some() {
-        return (true, Some(KeySource::File));
-    }
-    (false, None)
-}
-
-pub fn load(state: &AppState) -> Option<String> {
-    load_keyring().or_else(|| load_file(state))
-}
-
-pub fn save_keyring(key: &str) -> Result<(), String> {
-    keyring_entry()?
-        .set_password(key)
-        .map_err(|error| error.to_string())
-}
-
-pub fn delete_keyring() -> Result<(), String> {
-    let entry = keyring_entry()?;
-    match entry.delete_credential() {
-        Ok(()) => Ok(()),
-        Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(error.to_string()),
+fn validate_slot(slot: u8) -> Result<(), String> {
+    if slot < SLOT_COUNT {
+        Ok(())
+    } else {
+        Err(format!("invalid credential slot {slot}"))
     }
 }
 
-pub fn save_file(state: &AppState, key: &str) -> std::io::Result<()> {
-    let path = file_path(state);
+fn keyring_entry(slot: u8) -> Result<Entry, String> {
+    validate_slot(slot)?;
+    Entry::new(SERVICE, &format!("api-key-v2-slot-{slot}")).map_err(|error| error.to_string())
+}
+
+fn file_path(data_dir: &Path, slot: u8) -> PathBuf {
+    data_dir.join(format!("api-key-v2-slot-{slot}.json"))
+}
+
+fn write_exclusive(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension("tmp");
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.write_all(key.as_bytes())?;
-        file.sync_all()?;
+        use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(&temporary, key)?;
-    }
-    if let Err(error) = fs::rename(&temporary, &path) {
+    if let Err(error) = fs::rename(&temporary, path) {
         let _ = fs::remove_file(&temporary);
         return Err(error);
+    }
+    #[cfg(unix)]
+    {
+        if let Some(parent) = path.parent() {
+            if let Ok(directory) = fs::File::open(parent) {
+                let _ = directory.sync_all();
+            }
+        }
     }
     Ok(())
 }
 
-pub fn delete_file(state: &AppState) -> std::io::Result<()> {
-    match fs::remove_file(file_path(state)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+impl CredentialStore for SystemCredentialStore {
+    fn save(&self, source: KeySource, slot: u8, record: &StoredCredential) -> Result<(), String> {
+        validate_slot(slot)?;
+        let serialized = serde_json::to_string(record).map_err(|error| error.to_string())?;
+        match source {
+            KeySource::Keyring => keyring_entry(slot)?
+                .set_password(&serialized)
+                .map_err(|error| error.to_string()),
+            KeySource::File => {
+                write_exclusive(&file_path(&self.data_dir, slot), serialized.as_bytes())
+                    .map_err(|error| error.to_string())
+            }
+        }
+    }
+
+    fn load(&self, source: KeySource, slot: u8) -> Result<StoredCredential, String> {
+        validate_slot(slot)?;
+        let serialized = match source {
+            KeySource::Keyring => keyring_entry(slot)?
+                .get_password()
+                .map_err(|error| error.to_string())?,
+            KeySource::File => fs::read_to_string(file_path(&self.data_dir, slot))
+                .map_err(|error| error.to_string())?,
+        };
+        serde_json::from_str(&serialized).map_err(|error| error.to_string())
+    }
+}
+
+/// Deterministic in-memory store used by tests and failure simulations.
+#[cfg(test)]
+#[derive(Default)]
+pub struct MemoryCredentialStore {
+    records: Mutex<HashMap<(KeySource, u8), StoredCredential>>,
+    keyring_unavailable: bool,
+}
+
+#[cfg(test)]
+impl MemoryCredentialStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_keyring_unavailable() -> Self {
+        Self {
+            records: Mutex::new(HashMap::new()),
+            keyring_unavailable: true,
+        }
+    }
+}
+
+#[cfg(test)]
+impl CredentialStore for MemoryCredentialStore {
+    fn save(&self, source: KeySource, slot: u8, record: &StoredCredential) -> Result<(), String> {
+        if source == KeySource::Keyring && self.keyring_unavailable {
+            return Err("simulated keyring unavailable".to_string());
+        }
+        validate_slot(slot)?;
+        self.records
+            .lock()
+            .unwrap()
+            .insert((source, slot), record.clone());
+        Ok(())
+    }
+
+    fn load(&self, source: KeySource, slot: u8) -> Result<StoredCredential, String> {
+        if source == KeySource::Keyring && self.keyring_unavailable {
+            return Err("simulated keyring unavailable".to_string());
+        }
+        self.records
+            .lock()
+            .unwrap()
+            .get(&(source, slot))
+            .cloned()
+            .ok_or_else(|| "credential record not found".to_string())
     }
 }
 
@@ -119,20 +180,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saves_the_fallback_key_atomically() {
+    fn simulates_an_unavailable_keyring_without_touching_files() {
+        let store = MemoryCredentialStore::with_keyring_unavailable();
+        let record = StoredCredential {
+            api_key: "key".to_string(),
+            server_url: "https://files.example.com/".to_string(),
+            connection_revision: "revision".to_string(),
+        };
+        assert!(store.save(KeySource::Keyring, 0, &record).is_err());
+        assert!(store.load(KeySource::Keyring, 0).is_err());
+    }
+
+    #[test]
+    fn writes_and_rereads_a_file_record_exactly() {
         let directory =
             std::env::temp_dir().join(format!("gokapi-credentials-test-{}", uuid::Uuid::new_v4()));
-        let state = AppState::new(directory.clone());
-        fs::write(file_path(&state), b"old-key").unwrap();
+        fs::create_dir_all(&directory).unwrap();
+        let store = SystemCredentialStore::new(directory.clone());
+        let record = StoredCredential {
+            api_key: "test-key".to_string(),
+            server_url: "https://files.example.com/".to_string(),
+            connection_revision: "revision-a".to_string(),
+        };
 
-        save_file(&state, "new-key").unwrap();
-        assert_eq!(fs::read_to_string(file_path(&state)).unwrap(), "new-key");
-        assert!(!file_path(&state).with_extension("tmp").exists());
+        store
+            .save(KeySource::File, 1, &record)
+            .expect("save file record");
+        assert_eq!(store.load(KeySource::File, 1).unwrap(), record);
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(file_path(&state))
+            let mode = fs::metadata(file_path(&directory, 1))
                 .unwrap()
                 .permissions()
                 .mode()
@@ -140,8 +219,6 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        delete_file(&state).unwrap();
-        assert!(!file_path(&state).exists());
         let _ = fs::remove_dir_all(directory);
     }
 }

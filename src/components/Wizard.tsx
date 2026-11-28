@@ -1,27 +1,33 @@
 import { useState } from "react";
-import { enable as enableAutostart, disable as disableAutostart } from "@tauri-apps/plugin-autostart";
 
 import * as api from "../api";
 import { formatBytes, translate } from "../i18n";
 import { clampUploadLimit } from "../numbers";
 import { isInsecureHttp } from "../url";
-import type { Language, ServerInfo } from "../types";
+import type { Language, ServerInfo, Settings } from "../types";
 
 interface Props {
   initialLanguage: Language;
-  onFinished: () => Promise<void>;
+  initialSettings: Settings;
+  migration: boolean;
+  onCommit: (settings: Settings, key: string, autostart: boolean) => Promise<void>;
 }
 
-export default function Wizard({ initialLanguage, onFinished }: Props) {
+export default function Wizard({
+  initialLanguage,
+  initialSettings,
+  migration,
+  onCommit,
+}: Props) {
   const [language, setLanguage] = useState<Language>(initialLanguage);
   const [step, setStep] = useState<1 | 2>(1);
-  const [serverUrl, setServerUrl] = useState("");
+  const [serverUrl, setServerUrl] = useState(initialSettings.serverUrl);
   const [apiKey, setApiKey] = useState("");
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [days, setDays] = useState(5);
-  const [downloads, setDownloads] = useState(0);
+  const [days, setDays] = useState(initialSettings.days);
+  const [downloads, setDownloads] = useState(initialSettings.downloads);
   const [autostart, setAutostart] = useState(false);
 
   const t = (key: string, values?: Record<string, string | number>) =>
@@ -52,33 +58,17 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const settings = {
-        serverUrl,
-        days: clampUploadLimit(days),
-        downloads: clampUploadLimit(downloads),
-        language,
-        refreshSeconds: 60,
-      };
-      const save = async (allowFileFallback: boolean) =>
-        api.saveConnection(settings, apiKey.trim(), allowFileFallback);
-      try {
-        await save(false);
-      } catch (failure) {
-        if (api.errorCode(failure) === "keyring_unavailable") {
-          const accepted = await window.confirm(
-            `${t("keyringFallbackTitle")}\n\n${t("keyringFallbackBody")}`,
-          );
-          if (!accepted) throw failure;
-          await save(true);
-        } else {
-          throw failure;
-        }
-      }
-      if (api.isDesktop) {
-        if (autostart) await enableAutostart();
-        else await disableAutostart();
-      }
-      await onFinished();
+      await onCommit(
+        {
+          serverUrl,
+          days: clampUploadLimit(days),
+          downloads: clampUploadLimit(downloads),
+          language,
+          refreshSeconds: initialSettings.refreshSeconds,
+        },
+        apiKey.trim(),
+        autostart,
+      );
     } catch (failure) {
       setError(t(`errors.${api.errorCode(failure)}`));
     } finally {
@@ -112,7 +102,9 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
 
         {step === 1 ? (
           <>
-            <p className="muted">{t("wizardIntro")}</p>
+            <p className="muted">
+              {migration ? t("migrationIntro") : t("wizardIntro")}
+            </p>
             <label>
               {t("serverUrl")}
               <input

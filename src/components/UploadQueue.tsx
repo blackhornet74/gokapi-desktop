@@ -1,6 +1,6 @@
 import type { HistoryEntry, UploadOptions } from "../types";
 
-export type QueueStatus = "queued" | "uploading" | "done" | "failed" | "cancelled";
+export type QueueStatus = "queued" | "uploading" | "done" | "failed" | "cancelled" | "stale";
 
 export interface QueueItem {
   key: string;
@@ -9,7 +9,7 @@ export interface QueueItem {
   isFolder: boolean;
   temporary: boolean;
   status: QueueStatus;
-  serverUrl: string;
+  connectionRevision: string;
   options: UploadOptions;
   sent: number;
   total?: number;

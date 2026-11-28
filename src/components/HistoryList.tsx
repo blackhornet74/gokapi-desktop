@@ -10,12 +10,12 @@ interface Props {
   t: (key: string, values?: Record<string, string | number>) => string;
   onCopy: (entry: HistoryEntry) => void;
   onDelete: (entry: HistoryEntry) => void;
-  onBulkDelete: (ids: string[], serverUrl?: string) => void;
+  onBulkDelete: (ids: string[], connectionRevision: string) => void;
   onRefresh: () => void;
   syncing: boolean;
   logsAvailable: boolean;
   syncWarning: boolean;
-  connectionRevision: number;
+  connectionRevision: string | null;
 }
 
 function formatTime(value: string): string {
@@ -39,7 +39,10 @@ export default function HistoryList({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectAll = useRef<HTMLInputElement>(null);
   const visibleEntries = entries.filter(
-    (entry) => entry.connectionRevision === connectionRevision && entry.serverUrl,
+    (entry) =>
+      connectionRevision !== null &&
+      entry.connectionRevision === connectionRevision &&
+      entry.serverUrl !== undefined,
   );
   const ids = visibleEntries.map((entry) => entry.id);
   const selectedEntries = visibleEntries.filter((entry) => selected.has(entry.id));
@@ -60,11 +63,6 @@ export default function HistoryList({
 
   const toggleAll = () => setSelected(allSelected ? new Set() : new Set(ids));
   const selectedIds = selectedEntries.map((entry) => entry.id);
-  const selectedServer = selectedEntries.every(
-    (entry) => entry.serverUrl === selectedEntries[0]?.serverUrl,
-  )
-    ? selectedEntries[0]?.serverUrl
-    : undefined;
 
   return (
     <section className="ledger-panel history-panel">
@@ -97,7 +95,12 @@ export default function HistoryList({
               <span className="count">
                 {t("selectedCount", { count: selectedEntries.length })}
               </span>
-              <button className="link small danger" onClick={() => onBulkDelete(selectedIds, selectedServer)}>
+              <button
+                className="link small danger"
+                onClick={() =>
+                  connectionRevision !== null && onBulkDelete(selectedIds, connectionRevision)
+                }
+              >
                 {t("deleteSelected")}
               </button>
             </div>

@@ -24,14 +24,34 @@ describe("currentHistory", () => {
     expect(
       currentHistory(
         [
-          { ...entry, serverUrl: "https://files.example.com", connectionRevision: 2 },
-          { ...entry, id: "old", serverUrl: "https://old.example.com", connectionRevision: 2 },
-          { ...entry, id: "stale", serverUrl: "https://files.example.com", connectionRevision: 1 },
+          { ...entry, serverUrl: "https://files.example.com", connectionRevision: "revision-b" },
+          {
+            ...entry,
+            id: "old",
+            serverUrl: "https://old.example.com",
+            connectionRevision: "revision-b",
+          },
+          {
+            ...entry,
+            id: "stale",
+            serverUrl: "https://files.example.com",
+            connectionRevision: "revision-a",
+          },
           { ...entry, id: "legacy" },
         ],
         "https://files.example.com/",
-        2,
+        "revision-b",
       ).map((value) => value.id),
     ).toEqual(["one"]);
+  });
+
+  it("returns no legacy entry when the connection is not active", () => {
+    expect(
+      currentHistory(
+        [{ ...entry, serverUrl: "https://files.example.com", connectionRevision: "revision-b" }],
+        "https://files.example.com/",
+        null,
+      ),
+    ).toEqual([]);
   });
 });

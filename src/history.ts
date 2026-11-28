@@ -13,8 +13,9 @@ export function lastDownloadState(
 export function currentHistory(
   entries: HistoryEntry[],
   serverUrl: string,
-  connectionRevision: number,
+  connectionRevision: string | null,
 ): HistoryEntry[] {
+  if (!connectionRevision) return [];
   return entries.filter(
     (entry) =>
       entry.connectionRevision === connectionRevision &&

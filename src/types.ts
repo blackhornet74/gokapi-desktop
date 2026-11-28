@@ -6,8 +6,6 @@ export interface Settings {
   downloads: number;
   language: Language;
   refreshSeconds: number;
-  connectionRevision?: number;
-  historySchema?: number;
 }
 
 export interface HistoryEntry {
@@ -19,12 +17,14 @@ export interface HistoryEntry {
   lastDownload?: string | null;
   expiresAt?: string | null;
   serverUrl?: string;
-  connectionRevision?: number;
+  connectionRevision?: string;
 }
 
 export interface SyncResult {
-  history: HistoryEntry[];
-  logsAvailable: boolean;
+  history: HistoryEntry[] | null;
+  logsAvailable: boolean | null;
+  stale: boolean;
+  connectionRevision: string;
 }
 
 export interface Bootstrap {
@@ -33,7 +33,8 @@ export interface Bootstrap {
   keySource: "keyring" | "file" | null;
   history: HistoryEntry[];
   version: string;
-  connectionRevision: number;
+  connectionRevision: string | null;
+  connectionSuspended: boolean;
 }
 
 export interface ServerInfo {
@@ -54,12 +55,34 @@ export interface UploadJob {
   name: string;
   isFolder: boolean;
   temporary: boolean;
-  serverUrl: string;
+  connectionRevision: string;
   options: UploadOptions;
 }
 
 export interface UploadResult {
-  entry: HistoryEntry;
+  entry: HistoryEntry | null;
+  stale: boolean;
+  connectionRevision: string;
+}
+
+export interface DeleteResult {
+  history: HistoryEntry[] | null;
+  stale: boolean;
+  connectionRevision: string;
+}
+
+export type DeleteStatus = "deleted" | "alreadyAbsent" | "failed" | "notAttempted";
+
+export interface DeleteEntryResult {
+  id: string;
+  status: DeleteStatus;
+}
+
+export interface BulkDeleteResult {
+  history: HistoryEntry[] | null;
+  stale: boolean;
+  connectionRevision: string;
+  outcomes: DeleteEntryResult[];
 }
 
 export interface ProgressEvent {
@@ -86,11 +109,7 @@ export type UpdateStatus =
   | { kind: "ready"; version: string }
   | { kind: "error"; message: string };
 
-export interface BulkDeleteResult {
-  history: HistoryEntry[];
-  failed: string[];
-}
-
 export interface SaveConnectionResult {
   connectionChanged: boolean;
+  view: Bootstrap;
 }

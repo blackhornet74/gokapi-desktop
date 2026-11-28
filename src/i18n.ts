@@ -11,6 +11,8 @@ const en: Messages = {
   wizardTitle: "Connect your server",
   wizardIntro:
     "Enter the address of your Gokapi server and an API key. The key is stored in the operating system credential store and never leaves this computer.",
+  migrationIntro:
+    "This update needs the connection to be confirmed once. Your preferences are kept, but re-enter the API key so the app can prove which server it belongs to.",
   serverUrl: "Server URL",
   serverUrlHint: "Example: https://files.example.com",
   httpWarning: "HTTP is not encrypted: the API key, files and share passwords can be read on the network.",
@@ -66,6 +68,7 @@ const en: Messages = {
   statusDone: "Sent",
   statusFailed: "Failed",
   statusCancelled: "Cancelled",
+  statusStale: "Previous connection",
   cancel: "Cancel",
   cancelAll: "Cancel all",
   clearFinished: "Clear finished",
@@ -107,6 +110,10 @@ const en: Messages = {
     "Delete {count} files from the server? Their links will stop working.",
   bulkDeleted: "Deleted {count} files from the server.",
   bulkDeletePartial: "Deleted {deleted}. Not deleted: {failed}.",
+  bulkDeleteSummary:
+    "Deleted {deleted}. Already absent: {alreadyAbsent}. Failed: {failed}. Not attempted: {notAttempted}.",
+  connectionSavedAutostartFailed:
+    "Connection saved, but the autostart preference could not be updated.",
 
   settings: "Settings",
   connection: "Connection",
@@ -156,6 +163,8 @@ const en: Messages = {
     keyring_unavailable: "The system credential store is unavailable.",
     key_required: "Enter the API key for the new server before changing the server URL.",
     stale_profile: "The server changed. Refresh the Sent list and try again.",
+    stale_connection:
+      "The active connection changed. The previous operation was not applied to the current connection.",
     io: "A local file could not be read or written.",
     unsupported: "This operation is not supported.",
     timeout: "The request timed out.",
@@ -173,6 +182,8 @@ const it: Messages = {
   wizardTitle: "Collega il server",
   wizardIntro:
     "Inserisci l'indirizzo del tuo server Gokapi e una chiave API. La chiave viene salvata nell'archivio credenziali del sistema e non lascia questo computer.",
+  migrationIntro:
+    "Questo aggiornamento richiede una conferma una tantum della connessione. Le preferenze vengono mantenute, ma reinserisci la chiave API per dimostrare a quale server appartiene.",
   serverUrl: "URL del server",
   serverUrlHint: "Esempio: https://files.example.com",
   httpWarning: "HTTP non è cifrato: chiave API, file e password di condivisione possono essere letti sulla rete.",
@@ -228,6 +239,7 @@ const it: Messages = {
   statusDone: "Inviato",
   statusFailed: "Non riuscito",
   statusCancelled: "Annullato",
+  statusStale: "Connessione precedente",
   cancel: "Annulla",
   cancelAll: "Annulla tutto",
   clearFinished: "Pulisci completati",
@@ -268,6 +280,10 @@ const it: Messages = {
   bulkDeleteConfirm: "Eliminare {count} file dal server? I link smetteranno di funzionare.",
   bulkDeleted: "Eliminati {count} file dal server.",
   bulkDeletePartial: "Eliminati {deleted}. Non eliminati: {failed}.",
+  bulkDeleteSummary:
+    "Eliminati {deleted}. Già assenti: {alreadyAbsent}. Non riusciti: {failed}. Non tentati: {notAttempted}.",
+  connectionSavedAutostartFailed:
+    "Connessione salvata, ma non è stato possibile aggiornare l'avvio automatico.",
 
   settings: "Impostazioni",
   connection: "Connessione",
@@ -317,6 +333,8 @@ const it: Messages = {
     keyring_unavailable: "L'archivio credenziali di sistema non è disponibile.",
     key_required: "Inserisci la chiave API del nuovo server prima di cambiare l'URL.",
     stale_profile: "Il server è cambiato. Aggiorna Inviati e riprova.",
+    stale_connection:
+      "La connessione attiva è cambiata. L'operazione precedente non è stata applicata alla connessione corrente.",
     io: "Impossibile leggere o scrivere un file locale.",
     unsupported: "Operazione non supportata.",
     timeout: "La richiesta è scaduta.",

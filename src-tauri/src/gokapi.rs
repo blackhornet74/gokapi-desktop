@@ -325,7 +325,13 @@ pub async fn upload_path(
     })
 }
 
-pub async fn delete_file(server: &Url, key: &str, id: &str) -> Result<(), CommandError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    Deleted,
+    AlreadyAbsent,
+}
+
+pub async fn delete_file(server: &Url, key: &str, id: &str) -> Result<DeleteOutcome, CommandError> {
     let endpoint = server
         .join("api/files/delete")
         .map_err(|_| CommandError::new("invalid_url"))?;
@@ -342,7 +348,7 @@ pub async fn delete_file(server: &Url, key: &str, id: &str) -> Result<(), Comman
     if status.as_u16() == 404 {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
             if value.get("ErrorCode").and_then(|code| code.as_i64()) == Some(5) {
-                return Ok(());
+                return Ok(DeleteOutcome::AlreadyAbsent);
             }
         }
         return Err(CommandError::new("not_found"));
@@ -350,7 +356,7 @@ pub async fn delete_file(server: &Url, key: &str, id: &str) -> Result<(), Comman
     if !status.is_success() {
         return Err(map_status(status, &body));
     }
-    Ok(())
+    Ok(DeleteOutcome::Deleted)
 }
 
 #[derive(Deserialize)]
