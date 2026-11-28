@@ -21,7 +21,7 @@ Gokapi Desktop creates expiring download links without opening the web interface
 - Paste an image from the clipboard
 - Expiry, download limit and optional password per upload
 - Upload queue with progress and cancellation
-- Local history of links, with multi-select, bulk removal and bulk delete from the server
+- Server-synchronized Sent list with download count, last-download time and expiry, with multi-select and bulk delete from the server
 - Tray icon, native notifications, optional autostart
 - English and Italian interface
 - Automatic updates signed with a minisign key
@@ -56,7 +56,8 @@ The builds are **not signed** with an OS code-signing certificate:
 - On Linux, automatic updates work for the AppImage; the `.deb` package is updated manually.
 - On Linux without a Secret Service keyring, the app asks before storing the API key in a `0600` file.
 - The Sent list mirrors the server and refreshes at the interval chosen in Settings (default one minute, manual option available); local-only removal is not available because the server is the source of truth.
-- Last-download times require the **Logs** permission on the API key; without it the app shows the download count only.
+- Last-download times require the **Logs** permission on the API key; without it the app shows the download count only. Server log rotation can also remove older timestamps.
+- There is no post-upload editing of expiry, download limits or passwords; the upload queue is not persisted across restarts.
 - There is no telemetry, crash reporting or cloud sync.
 
 ## First run
@@ -101,8 +102,9 @@ npm run build
 Rust checks:
 
 ```sh
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 ```
 
 ## Release
@@ -117,6 +119,13 @@ Required repository secrets:
 ## Data and privacy
 
 Settings and link history are stored as JSON in the app data directory. The API key is kept in the system credential store and never is written to the repository or sent anywhere except the configured Gokapi server. The app has no telemetry.
+
+## Documentation
+
+- [Architecture and technical decisions](docs/ARCHITECTURE.md)
+- [Independent review hand-off and test evidence](docs/TECHNICAL_REVIEW.md)
+- [Security policy](SECURITY.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
