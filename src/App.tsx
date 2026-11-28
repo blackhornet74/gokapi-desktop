@@ -10,6 +10,7 @@ import * as api from "./api";
 import { translate } from "./i18n";
 import { filterActivePaths } from "./dedupe";
 import { suggestArchiveName } from "./archive";
+import { currentHistory } from "./history";
 import { clampUploadLimit } from "./numbers";
 import { sameServerUrl } from "./url";
 import type {
@@ -70,6 +71,7 @@ export default function App() {
   const syncInFlight = useRef(false);
   const syncQueued = useRef(false);
   const historyVersion = useRef(0);
+  const bootRef = useRef<Bootstrap | null>(null);
 
   const language: Language = boot?.settings.language === "it" ? "it" : "en";
   const refreshSeconds = boot?.settings.refreshSeconds ?? 60;
@@ -96,7 +98,16 @@ export default function App() {
       try {
         const result = await api.syncHistory();
         if (version === historyVersion.current) {
-          setHistory(result.history);
+          const currentBoot = bootRef.current;
+          if (currentBoot) {
+            setHistory(
+              currentHistory(
+                result.history,
+                currentBoot.settings.serverUrl,
+                currentBoot.connectionRevision,
+              ),
+            );
+          }
           setLogsAvailable(result.logsAvailable);
           setSyncWarning(false);
         } else {
@@ -129,8 +140,11 @@ export default function App() {
   const load = useCallback(async () => {
     try {
       const data = await api.bootstrap();
+      bootRef.current = data;
       setBoot(data);
-      setHistory(data.history);
+      setHistory(
+        currentHistory(data.history, data.settings.serverUrl, data.connectionRevision),
+      );
       historyVersion.current += 1;
       setDays(data.settings.days);
       setDownloads(data.settings.downloads);
@@ -218,9 +232,19 @@ export default function App() {
           options: next.options,
         });
         patch(next.key, { status: "done", sent: next.size ?? 0 });
-        links.push(result.entry.url);
-        historyVersion.current += 1;
-        setHistory((current) => [result.entry, ...current]);
+        if (
+          boot &&
+          result.entry.connectionRevision === boot.connectionRevision &&
+          result.entry.serverUrl &&
+          sameServerUrl(result.entry.serverUrl, boot.settings.serverUrl)
+        ) {
+          links.push(result.entry.url);
+          historyVersion.current += 1;
+          setHistory((current) => [result.entry, ...current]);
+        } else {
+          syncQueued.current = true;
+          void refreshHistory(false);
+        }
       } catch (error) {
         const code = api.errorCode(error);
         patch(next.key, {
@@ -246,7 +270,7 @@ export default function App() {
       void notify(links.length);
       void refreshHistory(false);
     }
-  }, [notify, patch, refreshHistory, showToast, t]);
+  }, [boot, notify, patch, refreshHistory, showToast, t]);
 
   const enqueue = useCallback(
     (items: UploadCandidate[], options: UploadOptions) => {
@@ -542,34 +566,27 @@ export default function App() {
       if (serverChanged && !newKey.trim()) {
         throw { code: "key_required" };
       }
-      const persistKey = async (key: string) => {
-        try {
-          await api.saveApiKey(key, false);
-        } catch (error) {
-          if (api.errorCode(error) === "keyring_unavailable") {
-            if (
-              !(await window.confirm(
-                `${t("keyringFallbackTitle")}\n\n${t("keyringFallbackBody")}`,
-              ))
-            ) {
-              throw error;
-            }
-            await api.saveApiKey(key, true);
-          } else {
+      const save = async (allowFileFallback: boolean) =>
+        api.saveConnection(next, newKey.trim(), allowFileFallback);
+      let result;
+      try {
+        result = await save(false);
+      } catch (error) {
+        if (api.errorCode(error) === "keyring_unavailable") {
+          if (
+            !(await window.confirm(
+              `${t("keyringFallbackTitle")}\n\n${t("keyringFallbackBody")}`,
+            ))
+          ) {
             throw error;
           }
+          result = await save(true);
+        } else {
+          throw error;
         }
-      };
-      if (serverChanged) {
-        // Save the new credential first: a failed key save must not switch the
-        // URL while the old key remains active. The backend clears the history
-        // cache when the URL changes.
-        await persistKey(newKey.trim());
-        cancelAll();
       }
-      await api.saveSettings(next);
-      if (!serverChanged && newKey.trim()) {
-        await persistKey(newKey.trim());
+      if (result.connectionChanged) {
+        cancelAll();
       }
       if (api.isDesktop) {
         if (autostart) await enableAutostart();
@@ -614,14 +631,14 @@ export default function App() {
     );
   }
 
-  const openServer = useCallback(async () => {
+  const openServer = async () => {
     if (!boot) return;
     try {
       await api.openPortal(boot.settings.serverUrl);
     } catch (error) {
       showToast(t(`errors.${api.errorCode(error)}`));
     }
-  }, [boot, showToast, t]);
+  };
 
   const serverHost = (() => {
     try {
@@ -739,6 +756,7 @@ export default function App() {
         syncing={syncing}
         logsAvailable={logsAvailable}
         syncWarning={syncWarning}
+        connectionRevision={boot.connectionRevision}
       />
 
       <footer className="footer">
@@ -758,11 +776,11 @@ export default function App() {
           boot={boot}
           t={t}
           onClose={() => setSettingsOpen(false)}
-          onSave={async (settings, key, autostart, checkNow) => {
+          onSave={async (settings, key, autostart) => {
             await applySettings(settings, key, autostart);
             setSettingsOpen(false);
-            if (checkNow) void checkForUpdates(true);
           }}
+          onCheckUpdates={() => checkForUpdates(true)}
         />
       )}
 

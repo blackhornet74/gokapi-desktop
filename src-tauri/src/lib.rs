@@ -100,14 +100,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
-            commands::save_settings,
+            commands::save_connection,
             commands::verify_server,
-            commands::save_api_key,
             commands::upload_file,
             commands::cancel_upload,
             commands::delete_remote,
             commands::delete_remote_many,
-            commands::remove_history,
             commands::sync_history,
             commands::paste_image,
             commands::discard_temp,

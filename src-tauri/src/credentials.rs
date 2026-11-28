@@ -66,6 +66,15 @@ pub fn save_keyring(key: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+pub fn delete_keyring() -> Result<(), String> {
+    let entry = keyring_entry()?;
+    match entry.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub fn save_file(state: &AppState, key: &str) -> std::io::Result<()> {
     let path = file_path(state);
     if let Some(parent) = path.parent() {

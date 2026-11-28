@@ -15,6 +15,7 @@ interface Props {
   syncing: boolean;
   logsAvailable: boolean;
   syncWarning: boolean;
+  connectionRevision: number;
 }
 
 function formatTime(value: string): string {
@@ -33,15 +34,23 @@ export default function HistoryList({
   syncing,
   logsAvailable,
   syncWarning,
+  connectionRevision,
 }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectAll = useRef<HTMLInputElement>(null);
-  const ids = entries.map((entry) => entry.id);
-  const allSelected = entries.length > 0 && selected.size === entries.length;
+  const visibleEntries = entries.filter(
+    (entry) => entry.connectionRevision === connectionRevision && entry.serverUrl,
+  );
+  const ids = visibleEntries.map((entry) => entry.id);
+  const selectedEntries = visibleEntries.filter((entry) => selected.has(entry.id));
+  const allSelected =
+    visibleEntries.length > 0 && selectedEntries.length === visibleEntries.length;
 
   useEffect(() => {
-    setSelected((current) => pruneSelection(current, entries.map((entry) => entry.id)));
-  }, [entries]);
+    setSelected((current) =>
+      pruneSelection(current, visibleEntries.map((entry) => entry.id)),
+    );
+  }, [entries, connectionRevision]);
 
   useEffect(() => {
     if (selectAll.current) {
@@ -50,8 +59,7 @@ export default function HistoryList({
   }, [selected, allSelected]);
 
   const toggleAll = () => setSelected(allSelected ? new Set() : new Set(ids));
-  const selectedIds = [...selected];
-  const selectedEntries = entries.filter((entry) => selected.has(entry.id));
+  const selectedIds = selectedEntries.map((entry) => entry.id);
   const selectedServer = selectedEntries.every(
     (entry) => entry.serverUrl === selectedEntries[0]?.serverUrl,
   )
@@ -63,7 +71,7 @@ export default function HistoryList({
       <div className="panel-head">
         <h2>{t("historyTitle")}</h2>
         <div className="row tight">
-          <span className="count">{entries.length}</span>
+          <span className="count">{visibleEntries.length}</span>
           <button className="link small" onClick={onRefresh} disabled={syncing}>
             {syncing ? t("syncing") : t("refresh")}
           </button>
@@ -72,7 +80,7 @@ export default function HistoryList({
 
       {syncWarning && <p className="hint sync-warning">{t("syncWarning")}</p>}
 
-      {entries.length > 0 && (
+      {visibleEntries.length > 0 && (
         <div className="bulk-bar">
           <label className="select-all">
             <input
@@ -84,9 +92,11 @@ export default function HistoryList({
             />
             <span>{t("selectAll")}</span>
           </label>
-          {selected.size > 0 && (
+          {selectedEntries.length > 0 && (
             <div className="row tight">
-              <span className="count">{t("selectedCount", { count: selected.size })}</span>
+              <span className="count">
+                {t("selectedCount", { count: selectedEntries.length })}
+              </span>
               <button className="link small danger" onClick={() => onBulkDelete(selectedIds, selectedServer)}>
                 {t("deleteSelected")}
               </button>
@@ -95,11 +105,11 @@ export default function HistoryList({
         </div>
       )}
 
-      {entries.length === 0 ? (
+      {visibleEntries.length === 0 ? (
         <p className="muted">{t("historyEmpty")}</p>
       ) : (
         <ul className="history">
-          {entries.map((entry) => {
+          {visibleEntries.map((entry) => {
             const count = entry.downloads ?? 0;
             const downloadsLabel =
               count === 1 ? t("downloadOne") : t("downloadsCount", { count });

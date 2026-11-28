@@ -6,6 +6,8 @@ export interface Settings {
   downloads: number;
   language: Language;
   refreshSeconds: number;
+  connectionRevision?: number;
+  historySchema?: number;
 }
 
 export interface HistoryEntry {
@@ -17,6 +19,7 @@ export interface HistoryEntry {
   lastDownload?: string | null;
   expiresAt?: string | null;
   serverUrl?: string;
+  connectionRevision?: number;
 }
 
 export interface SyncResult {
@@ -30,6 +33,7 @@ export interface Bootstrap {
   keySource: "keyring" | "file" | null;
   history: HistoryEntry[];
   version: string;
+  connectionRevision: number;
 }
 
 export interface ServerInfo {
@@ -85,4 +89,8 @@ export type UpdateStatus =
 export interface BulkDeleteResult {
   history: HistoryEntry[];
   failed: string[];
+}
+
+export interface SaveConnectionResult {
+  connectionChanged: boolean;
 }

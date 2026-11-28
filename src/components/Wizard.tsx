@@ -52,22 +52,24 @@ export default function Wizard({ initialLanguage, onFinished }: Props) {
     setBusy(true);
     setError(null);
     try {
-      await api.saveSettings({
+      const settings = {
         serverUrl,
         days: clampUploadLimit(days),
         downloads: clampUploadLimit(downloads),
         language,
         refreshSeconds: 60,
-      });
+      };
+      const save = async (allowFileFallback: boolean) =>
+        api.saveConnection(settings, apiKey.trim(), allowFileFallback);
       try {
-        await api.saveApiKey(apiKey.trim(), false);
+        await save(false);
       } catch (failure) {
         if (api.errorCode(failure) === "keyring_unavailable") {
           const accepted = await window.confirm(
             `${t("keyringFallbackTitle")}\n\n${t("keyringFallbackBody")}`,
           );
           if (!accepted) throw failure;
-          await api.saveApiKey(apiKey.trim(), true);
+          await save(true);
         } else {
           throw failure;
         }

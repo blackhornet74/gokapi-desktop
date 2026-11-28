@@ -18,6 +18,13 @@ pub struct Bootstrap {
     key_source: Option<&'static str>,
     history: Vec<HistoryEntry>,
     version: String,
+    connection_revision: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveConnectionResult {
+    connection_changed: bool,
 }
 
 #[derive(Serialize)]
@@ -91,27 +98,8 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Bootstrap {
         key_source: key_source.map(|source| source.as_str()),
         history: state.snapshot_history(),
         version: app.package_info().version.to_string(),
+        connection_revision: state.connection_revision(),
     }
-}
-
-#[tauri::command]
-pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), CommandError> {
-    let settings = validated(settings)?;
-    let previous = state.snapshot_settings();
-    let server_changed = previous.server_url != settings.server_url;
-    {
-        let mut current = state.settings.lock().unwrap();
-        *current = settings.clone();
-    }
-    if let Err(error) = state.save_settings() {
-        let mut current = state.settings.lock().unwrap();
-        *current = previous;
-        return Err(CommandError::io(error.to_string()));
-    }
-    if server_changed {
-        state.clear_history();
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -127,16 +115,12 @@ pub async fn verify_server(
     gokapi::probe(&server, key).await
 }
 
-#[tauri::command]
-pub async fn save_api_key(
-    state: State<'_, AppState>,
-    api_key: String,
+async fn save_key(
+    state: &AppState,
+    key: &str,
     allow_file_fallback: bool,
 ) -> Result<(), CommandError> {
-    let key = api_key.trim().to_string();
-    if key.is_empty() {
-        return Err(CommandError::new("unauthorized"));
-    }
+    let key = key.to_string();
     let key_for_blocking = key.clone();
     let saved =
         tauri::async_runtime::spawn_blocking(move || credentials::save_keyring(&key_for_blocking))
@@ -144,20 +128,120 @@ pub async fn save_api_key(
             .map_err(|error| CommandError::io(error.to_string()))?;
     match saved {
         Ok(()) => {
-            if let Err(error) = credentials::delete_file(&state) {
+            if let Err(error) = credentials::delete_file(state) {
                 eprintln!("could not remove the fallback API key file: {error}");
             }
             Ok(())
         }
-        Err(detail) => {
-            if allow_file_fallback {
-                credentials::save_file(&state, &key)
-                    .map_err(|error| CommandError::io(error.to_string()))
-            } else {
-                Err(CommandError::with_detail("keyring_unavailable", detail))
+        Err(_detail) if allow_file_fallback => {
+            credentials::delete_keyring()
+                .map_err(|error| CommandError::with_detail("keyring_unavailable", error))?;
+            credentials::save_file(state, &key).map_err(|error| CommandError::io(error.to_string()))
+        }
+        Err(detail) => Err(CommandError::with_detail("keyring_unavailable", detail)),
+    }
+}
+
+async fn restore_key(
+    state: &AppState,
+    previous_key: Option<String>,
+    previous_source: Option<credentials::KeySource>,
+) -> Result<(), CommandError> {
+    match previous_key {
+        Some(key) if previous_source == Some(credentials::KeySource::File) => {
+            credentials::save_file(state, &key)
+                .map_err(|error| CommandError::io(error.to_string()))?;
+            if let Err(error) = credentials::delete_keyring() {
+                eprintln!("could not remove the keyring entry during rollback: {error}");
             }
+            Ok(())
+        }
+        Some(key) => {
+            let key_for_blocking = key;
+            let saved = tauri::async_runtime::spawn_blocking(move || {
+                credentials::save_keyring(&key_for_blocking)
+            })
+            .await
+            .map_err(|error| CommandError::io(error.to_string()))?;
+            saved.map_err(|error| CommandError::with_detail("keyring_unavailable", error))?;
+            if let Err(error) = credentials::delete_file(state) {
+                eprintln!("could not remove the fallback API key file: {error}");
+            }
+            Ok(())
+        }
+        None => {
+            if let Err(error) = credentials::delete_file(state) {
+                eprintln!("could not remove the fallback API key file: {error}");
+            }
+            if let Err(error) = credentials::delete_keyring() {
+                eprintln!("could not remove the keyring entry during rollback: {error}");
+            }
+            Ok(())
         }
     }
+}
+
+fn persist_settings(
+    state: &AppState,
+    next: &Settings,
+    previous: &Settings,
+) -> Result<(), CommandError> {
+    {
+        let mut current = state.settings.lock().unwrap();
+        *current = next.clone();
+    }
+    if let Err(error) = state.save_settings() {
+        let mut current = state.settings.lock().unwrap();
+        *current = previous.clone();
+        return Err(CommandError::io(error.to_string()));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_connection(
+    state: State<'_, AppState>,
+    settings: Settings,
+    api_key: String,
+    allow_file_fallback: bool,
+) -> Result<SaveConnectionResult, CommandError> {
+    let _transaction = state.connection_lock.lock().await;
+    let mut next = validated(settings)?;
+    let previous = state.snapshot_settings();
+    let new_key = api_key.trim().to_string();
+    let has_new_key = !new_key.is_empty();
+    let previous_key = credentials::load(&state);
+    let previous_source = credentials::status(&state).1;
+
+    if previous.server_url != next.server_url && !has_new_key {
+        return Err(CommandError::new("key_required"));
+    }
+    if previous_key.is_none() && !has_new_key {
+        return Err(CommandError::new("key_required"));
+    }
+
+    let connection_changed = previous.server_url != next.server_url || has_new_key;
+    next.connection_revision = if connection_changed {
+        previous.connection_revision.saturating_add(1)
+    } else {
+        previous.connection_revision
+    };
+    next.history_schema = previous.history_schema;
+    if has_new_key {
+        save_key(&state, &new_key, allow_file_fallback).await?;
+    }
+
+    if let Err(error) = persist_settings(&state, &next, &previous) {
+        if has_new_key {
+            restore_key(&state, previous_key, previous_source).await?;
+        }
+        return Err(error);
+    }
+
+    if connection_changed {
+        state.activate_connection(next.connection_revision);
+    }
+    Ok(SaveConnectionResult { connection_changed })
 }
 
 #[tauri::command]
@@ -174,6 +258,8 @@ pub async fn upload_file(
     ensure_server(&settings.server_url, &job.server_url)?;
     let server = gokapi::normalize_server(&settings.server_url)?;
     let key = credentials::load(&state).ok_or_else(|| CommandError::new("unauthorized"))?;
+    let connection_server = server.to_string();
+    let connection_revision = state.connection_revision();
 
     let token = CancellationToken::new();
     state
@@ -232,8 +318,11 @@ pub async fn upload_file(
         }
     }
 
-    let entry = outcome?;
-    state.add_history(entry.clone());
+    let mut entry = outcome?;
+    entry.connection_revision = Some(connection_revision);
+    if !state.add_history_if_current(entry.clone(), connection_revision, &connection_server) {
+        return Err(CommandError::new("stale_connection"));
+    }
     Ok(UploadResult { entry })
 }
 
@@ -254,8 +343,14 @@ pub async fn delete_remote(
     ensure_server(&settings.server_url, &server_url)?;
     let server = gokapi::normalize_server(&settings.server_url)?;
     let key = credentials::load(&state).ok_or_else(|| CommandError::new("unauthorized"))?;
+    let revision = state.connection_revision();
+    if !state.contains_current_entries(std::slice::from_ref(&id), revision, server.as_str()) {
+        return Err(CommandError::new("stale_profile"));
+    }
     gokapi::delete_file(&server, &key, &id).await?;
-    Ok(state.remove_history(&[id]))
+    Ok(state
+        .remove_history_if_current(&[id], revision, server.as_str())
+        .unwrap_or_else(|| state.snapshot_history()))
 }
 
 #[tauri::command]
@@ -268,6 +363,10 @@ pub async fn delete_remote_many(
     ensure_server(&settings.server_url, &server_url)?;
     let server = gokapi::normalize_server(&settings.server_url)?;
     let key = credentials::load(&state).ok_or_else(|| CommandError::new("unauthorized"))?;
+    let revision = state.connection_revision();
+    if !state.contains_current_entries(&ids, revision, server.as_str()) {
+        return Err(CommandError::new("stale_profile"));
+    }
     let names: std::collections::HashMap<String, String> = state
         .snapshot_history()
         .into_iter()
@@ -277,21 +376,19 @@ pub async fn delete_remote_many(
     let mut deleted = Vec::new();
     let mut failed = Vec::new();
     for id in &ids {
+        if state.connection_revision() != revision {
+            break;
+        }
         match gokapi::delete_file(&server, &key, id).await {
             Ok(()) => deleted.push(id.clone()),
             Err(_) => failed.push(names.get(id).cloned().unwrap_or_else(|| id.clone())),
         }
     }
 
-    Ok(BulkDeleteResult {
-        history: state.remove_history(&deleted),
-        failed,
-    })
-}
-
-#[tauri::command]
-pub fn remove_history(state: State<'_, AppState>, ids: Vec<String>) -> Vec<HistoryEntry> {
-    state.remove_history(&ids)
+    let history = state
+        .remove_history_if_current(&deleted, revision, server.as_str())
+        .unwrap_or_else(|| state.snapshot_history());
+    Ok(BulkDeleteResult { history, failed })
 }
 
 #[tauri::command]
@@ -299,10 +396,19 @@ pub async fn sync_history(state: State<'_, AppState>) -> Result<SyncResult, Comm
     let settings = state.snapshot_settings();
     let server = gokapi::normalize_server(&settings.server_url)?;
     let key = credentials::load(&state).ok_or_else(|| CommandError::new("unauthorized"))?;
-    let revision = state.history_revision();
+    let history_revision = state.history_revision();
+    let connection_revision = state.connection_revision();
     let result = gokapi::list_history(&server, &key).await?;
-    let history = if state.replace_history_if_unchanged(result.entries.clone(), revision) {
-        result.entries
+    let mut entries = result.entries;
+    for entry in &mut entries {
+        entry.connection_revision = Some(connection_revision);
+    }
+    let history = if state.replace_history_if_unchanged(
+        entries.clone(),
+        history_revision,
+        connection_revision,
+    ) {
+        entries
     } else {
         state.snapshot_history()
     };
@@ -400,5 +506,23 @@ mod tests {
         let error =
             ensure_server("https://files.example.com", "https://other.example.com").unwrap_err();
         assert_eq!(error.code, "stale_profile");
+    }
+
+    #[test]
+    fn restores_settings_when_the_write_fails() {
+        let directory =
+            std::env::temp_dir().join(format!("gokapi-settings-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let blocked = directory.join("not-a-directory");
+        std::fs::write(&blocked, b"x").unwrap();
+        let state = AppState::new(blocked);
+        let previous = state.snapshot_settings();
+        let mut next = previous.clone();
+        next.days = 7;
+
+        assert!(persist_settings(&state, &next, &previous).is_err());
+        assert_eq!(state.snapshot_settings().days, previous.days);
+
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

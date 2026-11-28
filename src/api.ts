@@ -6,6 +6,7 @@ import type {
   CommandError,
   HistoryEntry,
   PickedImage,
+  SaveConnectionResult,
   ServerInfo,
   Settings,
   SyncResult,
@@ -31,6 +32,8 @@ let mockHistory: HistoryEntry[] = [
     url: "https://files.example.com/d?id=h1",
     time: new Date(Date.now() - 1000 * 60 * 38).toISOString(),
     expiresAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+    serverUrl: "https://files.example.com",
+    connectionRevision: 0,
   },
   {
     id: "h2",
@@ -38,6 +41,8 @@ let mockHistory: HistoryEntry[] = [
     url: "https://files.example.com/d?id=h2",
     time: new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString(),
     expiresAt: null,
+    serverUrl: "https://files.example.com",
+    connectionRevision: 0,
   },
   {
     id: "h3",
@@ -45,6 +50,8 @@ let mockHistory: HistoryEntry[] = [
     url: "https://files.example.com/d?id=h3",
     time: new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString(),
     expiresAt: new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString(),
+    serverUrl: "https://files.example.com",
+    connectionRevision: 0,
   },
   {
     id: "h4",
@@ -52,8 +59,11 @@ let mockHistory: HistoryEntry[] = [
     url: "https://files.example.com/d?id=h4",
     time: new Date(Date.now() - 1000 * 60 * 60 * 50).toISOString(),
     expiresAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
+    serverUrl: "https://files.example.com",
+    connectionRevision: 0,
   },
 ];
+let mockConnectionRevision = 0;
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
@@ -90,22 +100,39 @@ export async function bootstrap(): Promise<Bootstrap> {
     keySource: wizard ? null : "keyring",
     history: wizard ? [] : [...mockHistory],
     version: "0.1.0",
+    connectionRevision: mockConnectionRevision,
   };
 }
 
-export async function saveSettings(settings: Settings): Promise<void> {
-  if (isDesktop) return invoke<void>("save_settings", { settings });
+export async function saveConnection(
+  settings: Settings,
+  apiKey: string,
+  allowFileFallback: boolean,
+): Promise<SaveConnectionResult> {
+  if (isDesktop) {
+    return invoke<SaveConnectionResult>("save_connection", {
+      settings,
+      apiKey,
+      allowFileFallback,
+    });
+  }
+  if (settings.serverUrl !== mockSettings.serverUrl && !apiKey.trim()) {
+    throw { code: "key_required" };
+  }
+  const connectionChanged =
+    settings.serverUrl !== mockSettings.serverUrl || apiKey.trim().length > 0;
   mockSettings = settings;
+  if (connectionChanged) {
+    mockConnectionRevision += 1;
+    mockHistory = [];
+  }
+  return { connectionChanged };
 }
 
 export async function verifyServer(serverUrl: string, apiKey: string): Promise<ServerInfo> {
   if (isDesktop) return invoke<ServerInfo>("verify_server", { serverUrl, apiKey });
   await wait(300);
   return { maxFileSizeMb: 2048, maxChunkSizeMb: 45, e2e: false };
-}
-
-export async function saveApiKey(apiKey: string, allowFileFallback: boolean): Promise<void> {
-  if (isDesktop) return invoke<void>("save_api_key", { apiKey, allowFileFallback });
 }
 
 export async function uploadFile(job: UploadJob): Promise<UploadResult> {
@@ -116,6 +143,8 @@ export async function uploadFile(job: UploadJob): Promise<UploadResult> {
     name: job.isFolder ? `${job.name}.zip` : job.name,
     url: `https://files.example.com/d?id=${crypto.randomUUID().slice(0, 8)}`,
     time: new Date().toISOString(),
+    serverUrl: job.serverUrl,
+    connectionRevision: mockConnectionRevision,
   };
   mockHistory = [entry, ...mockHistory];
   return { entry };
@@ -148,11 +177,6 @@ export async function deleteRemoteMany(
 export async function syncHistory(): Promise<SyncResult> {
   if (isDesktop) return invoke<SyncResult>("sync_history");
   return { history: [...mockHistory], logsAvailable: true };
-}
-export async function removeHistory(ids: string[]): Promise<HistoryEntry[]> {
-  if (isDesktop) return invoke<HistoryEntry[]>("remove_history", { ids });
-  mockHistory = mockHistory.filter((entry) => !ids.includes(entry.id));
-  return [...mockHistory];
 }
 
 export async function pasteImage(): Promise<PickedImage | null> {

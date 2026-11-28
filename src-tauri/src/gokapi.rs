@@ -321,6 +321,7 @@ pub async fn upload_path(
         last_download: None,
         expires_at: expiry_timestamp(parsed.file.unlimited_time, parsed.file.expire_at),
         server_url: Some(server.to_string()),
+        connection_revision: None,
     })
 }
 
@@ -448,6 +449,7 @@ pub async fn list_history(server: &Url, key: &str) -> Result<ServerHistory, Comm
                 .and_then(|seconds| iso_timestamp(*seconds)),
             expires_at: expiry_timestamp(file.unlimited_time, file.expire_at),
             server_url: Some(server.to_string()),
+            connection_revision: None,
         });
     }
     entries.sort_by(|left, right| right.time.cmp(&left.time));

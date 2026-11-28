@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { lastDownloadState } from "./history";
+import { currentHistory, lastDownloadState } from "./history";
 
 describe("lastDownloadState", () => {
   it("distinguishes known, never and unavailable timestamps", () => {
@@ -9,5 +9,29 @@ describe("lastDownloadState", () => {
     );
     expect(lastDownloadState({ downloads: 0, lastDownload: null })).toBe("never");
     expect(lastDownloadState({ downloads: 2, lastDownload: null })).toBe("unavailable");
+  });
+});
+
+describe("currentHistory", () => {
+  const entry = {
+    id: "one",
+    name: "one.txt",
+    url: "https://files.example.com/d?id=one",
+    time: "2026-11-28T10:00:00Z",
+  };
+
+  it("keeps only entries from the active server generation", () => {
+    expect(
+      currentHistory(
+        [
+          { ...entry, serverUrl: "https://files.example.com", connectionRevision: 2 },
+          { ...entry, id: "old", serverUrl: "https://old.example.com", connectionRevision: 2 },
+          { ...entry, id: "stale", serverUrl: "https://files.example.com", connectionRevision: 1 },
+          { ...entry, id: "legacy" },
+        ],
+        "https://files.example.com/",
+        2,
+      ).map((value) => value.id),
+    ).toEqual(["one"]);
   });
 });

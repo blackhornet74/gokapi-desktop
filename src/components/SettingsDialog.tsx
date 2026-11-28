@@ -14,11 +14,11 @@ interface Props {
     settings: Settings,
     key: string,
     autostart: boolean,
-    checkNow: boolean,
   ) => Promise<void>;
+  onCheckUpdates: () => Promise<void>;
 }
 
-export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
+export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdates }: Props) {
   const [serverUrl, setServerUrl] = useState(boot.settings.serverUrl);
   const [days, setDays] = useState(boot.settings.days);
   const [downloads, setDownloads] = useState(boot.settings.downloads);
@@ -38,7 +38,7 @@ export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
       .catch(() => setAutostart(false));
   }, []);
 
-  async function save(checkNow: boolean) {
+  async function save() {
     if (!sameServerUrl(serverUrl, boot.settings.serverUrl) && !apiKey.trim()) {
       setError(t("errors.key_required"));
       return;
@@ -57,12 +57,21 @@ export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
         },
         apiKey,
         autostart,
-        checkNow,
       );
       setApiKey("");
-      if (!checkNow) onClose();
+      onClose();
     } catch (failure) {
       setError(t(`errors.${api.errorCode(failure)}`));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkUpdates() {
+    setBusy(true);
+    setError(null);
+    try {
+      await onCheckUpdates();
     } finally {
       setBusy(false);
     }
@@ -176,10 +185,10 @@ export default function SettingsDialog({ boot, t, onClose, onSave }: Props) {
         {error && <div className="notice error">{error}</div>}
 
         <div className="row end">
-          <button onClick={() => void save(true)} disabled={busy}>
+          <button onClick={() => void checkUpdates()} disabled={busy}>
             {busy ? t("checking") : t("checkUpdates")}
           </button>
-          <button className="primary" onClick={() => void save(false)} disabled={busy}>
+          <button className="primary" onClick={() => void save()} disabled={busy}>
             {busy ? t("loading") : t("save")}
           </button>
         </div>
