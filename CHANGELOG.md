@@ -23,6 +23,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Last-download lookup now sends `timestamp` as the HTTP header required by Gokapi
 - Files with unlimited time no longer show their upload date as an expiry date
 - Delete confirmation now waits for the asynchronous Tauri dialog before deleting
+- The main view no longer crashes after bootstrap with a React hooks error
+- Server URL and API key are applied atomically; failed persistence restores the previous credential
+- Uploads, deletions and sync results from a previous server/key are discarded
+- Legacy or mixed-origin Sent entries are no longer selectable or deletable
 - Uploads and deletions are bound to the server shown when the action was confirmed
 - Concurrent sync results can no longer overwrite newer uploads or deletions
 - ZIP creation propagates enumeration errors, rejects non-regular files and supports ZIP64 entries

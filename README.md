@@ -56,7 +56,7 @@ The builds are **not signed** with an OS code-signing certificate:
 - On Linux, automatic updates work for the AppImage; the `.deb` package is updated manually.
 - On Linux without a Secret Service keyring, the app asks before storing the API key in a `0600` file.
 - The Sent list mirrors the server and refreshes at the interval chosen in Settings (default one minute, manual option available); local-only removal is not available because the server is the source of truth.
-- Changing the server URL requires entering the API key for the new server and clears the local Sent cache.
+- Changing the server URL requires entering the API key for the new server and clears the local Sent cache; replacing the API key clears the cache as well.
 - Plain `http://` server URLs require explicit confirmation because the API key and file contents are not encrypted on the network; HTTPS is recommended.
 - Last-download times require the **Logs** permission on the API key; without it the app shows the download count only. Server log rotation can also remove older timestamps.
 - There is no post-upload editing of expiry, download limits or passwords; the upload queue is not persisted across restarts.

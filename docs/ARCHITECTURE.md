@@ -84,11 +84,16 @@ Capabilities are restricted to the main window in
 
 ### Startup
 
-1. `bootstrap` returns settings, the local history cache, key presence/source
-   and the application version.
-2. If a key and server URL exist, the renderer calls `sync_history`.
-3. Sync replaces the local history cache with the server list. If sync is
-   forbidden, the cache remains visible and the UI shows a warning.
+1. `bootstrap` returns settings, the local history cache, key presence/source,
+   the application version and the current connection generation.
+2. The cache is filtered at load: entries without a server identity, entries
+   from another server, entries from a previous persisted connection generation,
+   or legacy-format entries are discarded. A cache schema migration clears
+   pre-identity caches once.
+3. If a key and server URL exist, the renderer calls `sync_history`.
+4. Sync replaces the local history cache with the server list only while the
+   history and connection generations are unchanged. If sync is forbidden, the
+   cache remains visible and the UI shows a warning.
 
 ### Upload
 
@@ -99,8 +104,9 @@ Capabilities are restricted to the main window in
    file size, and rejects end-to-end encrypted servers.
 4. One multipart request is sent to `/api/files/add`, streaming from disk and
    emitting `upload-progress` events.
-5. On success the returned file info is added to the local history cache and
-   the link is copied/notified by the renderer.
+5. On success the returned file info is added only if the connection generation
+   is still the one captured at the start; otherwise the result is marked stale
+   and the Sent list is refreshed. The link is copied/notified by the renderer.
 6. Temporary archives are deleted after the attempt; temporary clipboard
    images are also marked for cleanup.
 
@@ -116,7 +122,8 @@ Capabilities are restricted to the main window in
 4. Parses download log lines to derive the last download per file.
 5. Filters download URLs that are not same-origin with the configured server.
 6. Sorts by upload time and replaces the local cache only if no upload,
-   deletion or newer sync changed it while the request was in flight.
+   deletion, newer sync or connection change occurred while the request was in
+   flight.
 
 The server is the source of truth. Local-only removal was deliberately removed
 from the UI because the next sync would restore those entries.
@@ -124,10 +131,12 @@ from the UI because the next sync would restore those entries.
 ### Delete
 
 `delete_remote` / `delete_remote_many` verify that the expected server URL
-matches the current settings, call `/api/files/delete` with the file ID in the
-`id` header, then remove the same IDs from the local cache. A 404 with Gokapi
-error code 5 is treated as already deleted. Destructive actions are confirmed
-with the asynchronous Tauri dialog (`await window.confirm(...)`).
+matches the current settings, that the IDs belong to the current history
+generation and server, and call `/api/files/delete` with the file ID in the
+`id` header. The cache is updated only if the connection generation is still
+current. A 404 with Gokapi error code 5 is treated as already deleted.
+Destructive actions are confirmed with the asynchronous Tauri dialog
+(`await window.confirm(...)`).
 
 ### Updates
 
@@ -141,8 +150,8 @@ GitHub Actions secrets and are not in the repository.
 
 | Data | Location | Notes |
 | --- | --- | --- |
-| Settings | app config directory, `settings.json` | Server URL, default expiry/downloads, language, refresh interval |
-| History cache | app config directory, `history.json` | Last server snapshot; uploads are capped at 100 entries, while a server sync replaces the cache with the full server list |
+| Settings | app config directory, `settings.json` | Server URL, default expiry/downloads, language, refresh interval, persisted connection generation |
+| History cache | app config directory, `history.json` | Last server snapshot; entries carry server URL and connection generation; legacy/other-server/old-generation entries are dropped at startup |
 | API key | OS credential store | Windows Credential Manager, macOS Keychain, Secret Service |
 | API key fallback | app config directory, `api-key` | Only after explicit consent; `0600` on Unix, inherited app-data permissions on Windows |
 | Upload queue | renderer memory | Not persisted across restarts |
@@ -186,7 +195,9 @@ frontend/Rust error model.
 offer local-only removal.
 **Why:** the same API key on multiple computers must show the same uploads.
 **Consequences:** sync needs the `View` permission; without it the cache is a
-fallback and the UI warns. Delete must be a server action.
+fallback and the UI warns. Delete must be a server action. Every cache entry
+carries the server URL and the connection generation; results from an older
+server or key are discarded.
 
 ### ADR-003 — API key in the OS credential store
 
@@ -195,9 +206,11 @@ after explicit user consent.
 **Why:** avoid keeping a reusable secret in plain application state or logs.
 **Consequences:** Linux without a Secret Service needs the fallback; the
 fallback file is protected by OS permissions, not encrypted at rest. The
-credential is still global rather than profile-scoped; changing the server URL
-requires entering the new key, and the app clears the Sent cache on that
-change. Full per-server credential profiles are an open architectural item.
+credential is still global rather than profile-scoped, but URL and key are
+activated by one `save_connection` transaction: the URL is validated before
+the key is written, the previous key is restored if settings persistence fails,
+and any key or URL change increments a persisted connection generation and
+clears the Sent cache.
 
 ### ADR-004 — derive last-download time from server logs
 
@@ -268,17 +281,16 @@ These are current limitations, not commitments to a roadmap.
    retained server logs; otherwise the UI displays `—`.
 7. **Sync needs `View`.** Without it, only the local cache is shown and the app
    displays a warning; local-only cleanup actions were intentionally removed.
-8. **`remove_history` remains registered but is unused by the UI.** It is a
-   cleanup candidate, not used by the current user flows.
-9. **The API key is global, not per-server profile.** Changing the server URL
-   now requires the new key and clears the Sent cache, but full credential
-   isolation/migration is still open and requires an approved design.
-10. **No OS code signing.** Windows SmartScreen and macOS Gatekeeper warn on
-    first launch; Linux `.deb` updates are manual.
-11. **No automated UI/E2E tests.** Unit tests cover pure frontend helpers and
+8. **No OS code signing.** Windows SmartScreen and macOS Gatekeeper warn on
+   first launch; Linux `.deb` updates are manual.
+9. **The API key is global, not per-server profile.** URL and key are activated
+   together and the cache is generation-scoped, but a multi-profile credential
+   archive is not implemented.
+10. **No automated UI/E2E tests.** Unit tests cover pure frontend helpers and
     Rust parsing/archive logic; the delete-confirm and live sync flows were
-    smoke-tested manually.
-12. **No release has been published for the unreleased fixes.** `v0.1.0` is
+    smoke-tested manually. An App mount test covers bootstrap and wizard
+    transitions.
+11. **No release has been published for the unreleased fixes.** `v0.1.0` is
     the latest published tag; the current branch is ahead of it.
 
 ## 10. References

@@ -57,8 +57,8 @@ The review should check these requirements against the current code and UI.
 
 | ID | Requirement | Main implementation |
 | --- | --- | --- |
-| FR-01 | First-run setup asks for server URL and API key, optionally verifies the connection and stores the key securely | `Wizard.tsx`, `verify_server`, `save_api_key` |
-| FR-02 | Settings allow server URL, default expiry, default download limit, language, refresh interval and autostart | `SettingsDialog.tsx`, `save_settings` |
+| FR-01 | First-run setup asks for server URL and API key, optionally verifies the connection and stores the key securely | `Wizard.tsx`, `verify_server`, `save_connection` |
+| FR-02 | Settings allow server URL, default expiry, default download limit, language, refresh interval and autostart | `SettingsDialog.tsx`, `save_connection` |
 | FR-03 | Upload one or more files; upload folders as local ZIP archives; paste a clipboard image | `App.tsx`, `commands.rs`, `zip.rs` |
 | FR-04 | For several files, choose one named ZIP or separate shares | `ArchiveDialog.tsx`, `prepare_archive`, `zip.rs` |
 | FR-05 | Set expiry days (`0` = unlimited), download limit (`0` = unlimited) and optional password | `UploadOptions`, `upload_path` |
@@ -115,7 +115,7 @@ All Gokapi HTTP traffic is in Rust. The renderer receives no API key from
 - React 19 / React DOM 19
 - Tauri API and plugins 2.x: autostart, clipboard-manager, dialog,
   notification, process, updater
-- TypeScript 5.8, Vite 6, Vitest 5 (dev/build/test)
+- TypeScript 5.8, Vite 6, Vitest 5, happy-dom (dev/build/test)
 
 Verified resolved versions at hand-off include React 19.3.1, Vite 6.4.6,
 Vitest 5.1.2, TypeScript 5.8.3, Tauri CLI 2.12.6.
@@ -214,12 +214,12 @@ Tauri CLI 2.12.6.
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 7 test files, 18 tests passed |
+| `npm test` | 8 test files, 21 tests passed (including App bootstrap/wizard transition) |
 | `npm run build` | TypeScript check and Vite production build passed |
 | `npm audit --omit=dev` | 0 production vulnerabilities reported |
 | `npm audit` (full) | 0 vulnerabilities reported after the Vitest 5 update |
 | `cargo fmt -- --check` | passed |
-| `cargo test` | 15 tests passed (lib), 0 in binaries |
+| `cargo test` | 19 tests passed (lib), 0 in binaries |
 | `cargo clippy --all-targets -- -D warnings` | passed |
 | CI run `46182406121` for `aba18fd` | frontend and rust jobs successful |
 | `cargo audit` | 0 vulnerabilities; 6 maintenance/unsoundness warnings remain (RV-25) |
@@ -273,8 +273,8 @@ Known product limitations and incomplete areas:
 - The upload queue is not persisted across restarts.
 - Last-download time depends on `Logs` permission and retained server logs.
 - Sync requires `View`; without it the local cache remains with a warning.
-- The registered `remove_history` command and `api.removeHistory` are unused by
-  the UI after local-only removal was removed.
+- `remove_history` and `save_settings`/`save_api_key` commands were removed from
+  the IPC surface; connection changes now use `save_connection`.
 - Uploads cap the local history at 100 entries, but a server sync replaces it
   with the full server list; the 100-entry cap is not a global invariant.
 - Builds are not OS code-signed; Linux `.deb` updates are manual.
