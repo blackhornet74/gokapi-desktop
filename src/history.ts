@@ -1,5 +1,4 @@
-import type { HistoryEntry } from "./types";
-import { sameServerUrl } from "./url";
+import type { Bootstrap, ConnectionIdentity, HistoryEntry } from "./types";
 
 export type LastDownloadState = "known" | "never" | "unavailable";
 
@@ -12,14 +11,22 @@ export function lastDownloadState(
 
 export function currentHistory(
   entries: HistoryEntry[],
-  serverUrl: string,
-  connectionRevision: string | null,
+  identity: ConnectionIdentity | null,
 ): HistoryEntry[] {
-  if (!connectionRevision) return [];
-  return entries.filter(
-    (entry) =>
-      entry.connectionRevision === connectionRevision &&
-      entry.serverUrl !== undefined &&
-      sameServerUrl(entry.serverUrl, serverUrl),
-  );
+  return identity ? entries.filter((entry) => sameIdentity(entry, identity)) : [];
+}
+
+export function connectionIdentity(view: Bootstrap | null): ConnectionIdentity | null {
+  const revision = view?.connectionRevision;
+  return revision && view.keyPresent
+    ? { serverUrl: view.settings.serverUrl, connectionRevision: revision }
+    : null;
+}
+
+export function sameIdentity(
+  left: ConnectionIdentity | null,
+  right: ConnectionIdentity | null,
+): boolean {
+  if (!left || !right) return left === right;
+  return left.serverUrl === right.serverUrl && left.connectionRevision === right.connectionRevision;
 }

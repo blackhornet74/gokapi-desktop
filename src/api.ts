@@ -1,9 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { writeText as tauriWriteText } from "@tauri-apps/plugin-clipboard-manager";
+import { sameIdentity } from "./history";
+import { sameServerUrl } from "./url";
 import type {
   Bootstrap,
   BulkDeleteResult,
   CommandError,
+  ConnectionIdentity,
   DeleteResult,
   HistoryEntry,
   PickedImage,
@@ -26,27 +29,34 @@ let mockSettings: Settings = {
   refreshSeconds: 60,
 };
 let mockConnectionRevision = "mock-connection";
-let mockKeyPresent = true;
+let mockKeyPresent = !(
+  typeof window !== "undefined" && window.location.search.includes("wizard")
+);
 let mockHistory: HistoryEntry[] = [];
+let mockHistoryRevision = 0;
 
 function mockView(): Bootstrap {
   return {
     settings: { ...mockSettings },
-    keyPresent: true,
-    keySource: "keyring",
+    keyPresent: mockKeyPresent,
+    keySource: mockKeyPresent ? "keyring" : null,
     history: mockHistory.map((entry) => ({ ...entry })),
     version: "0.1.0",
-    connectionRevision: mockConnectionRevision,
+    connectionRevision: mockKeyPresent ? mockConnectionRevision : null,
     connectionSuspended: false,
+    connectionBlocked: false,
+    historyDurable: mockKeyPresent,
+    historyRevision: mockHistoryRevision,
   };
 }
 
-function withMockHistory(entries: HistoryEntry[]): HistoryEntry[] {
-  return entries.map((entry) => ({
-    ...entry,
-    serverUrl: entry.serverUrl ?? mockSettings.serverUrl,
-    connectionRevision: entry.connectionRevision ?? mockConnectionRevision,
-  }));
+function mockCurrent(identity: ConnectionIdentity | null): boolean {
+  return sameIdentity(
+    identity,
+    mockKeyPresent
+      ? { serverUrl: mockSettings.serverUrl, connectionRevision: mockConnectionRevision }
+      : null,
+  );
 }
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -77,18 +87,6 @@ export async function copyText(text: string): Promise<void> {
 
 export async function bootstrap(): Promise<Bootstrap> {
   if (isDesktop) return invoke<Bootstrap>("bootstrap");
-  const wizard = window.location.search.includes("wizard");
-  if (wizard) {
-    return {
-      settings: { ...mockSettings, serverUrl: mockSettings.serverUrl },
-      keyPresent: false,
-      keySource: null,
-      history: [],
-      version: "0.1.0",
-      connectionRevision: null,
-      connectionSuspended: false,
-    };
-  }
   return mockView();
 }
 
@@ -96,31 +94,35 @@ export async function saveConnection(
   settings: Settings,
   apiKey: string,
   allowFileFallback: boolean,
-  expectedRevision: string | null,
+  expected: ConnectionIdentity | null,
 ): Promise<SaveConnectionResult> {
   if (isDesktop) {
     return invoke<SaveConnectionResult>("save_connection", {
       settings,
       apiKey,
       allowFileFallback,
-      expectedRevision,
+      expected,
     });
   }
-  if (expectedRevision !== null && expectedRevision !== mockConnectionRevision) {
+  if (!mockCurrent(expected)) {
     throw { code: "stale_connection" };
   }
-  if (!mockKeyPresent && !apiKey.trim()) {
+  const serverChanged = !sameServerUrl(settings.serverUrl, mockSettings.serverUrl);
+  if ((!mockKeyPresent || serverChanged) && !apiKey.trim()) {
     throw { code: "key_required" };
   }
   const connectionChanged =
-    expectedRevision === null ||
-    settings.serverUrl !== mockSettings.serverUrl ||
+    expected === null ||
+    serverChanged ||
     apiKey.trim().length > 0;
-  mockSettings = { ...settings };
+  const url = new URL(settings.serverUrl.trim());
+  url.pathname = `${url.pathname.replace(/\/+$/, "")}/`;
+  mockSettings = { ...settings, serverUrl: url.toString() };
   mockKeyPresent = true;
   if (connectionChanged) {
     mockConnectionRevision = `mock-${crypto.randomUUID()}`;
     mockHistory = [];
+    mockHistoryRevision += 1;
   }
   const view = mockView();
   return { connectionChanged, view };
@@ -135,11 +137,14 @@ export async function verifyServer(serverUrl: string, apiKey: string): Promise<S
 export async function uploadFile(job: UploadJob): Promise<UploadResult> {
   if (isDesktop) return invoke<UploadResult>("upload_file", { job });
   await wait(700);
-  if (job.connectionRevision !== mockConnectionRevision) {
+  if (!mockCurrent(job.identity)) {
     return {
       entry: null,
+      history: null,
       stale: true,
-      connectionRevision: job.connectionRevision,
+      identity: job.identity,
+      historyDurable: null,
+      historyRevision: null,
     };
   }
   const entry: HistoryEntry = {
@@ -147,14 +152,16 @@ export async function uploadFile(job: UploadJob): Promise<UploadResult> {
     name: job.isFolder ? `${job.name}.zip` : job.name,
     url: `https://files.example.com/d?id=${crypto.randomUUID().slice(0, 8)}`,
     time: new Date().toISOString(),
-    serverUrl: mockSettings.serverUrl,
-    connectionRevision: mockConnectionRevision,
+    ...job.identity,
   };
-  mockHistory = withMockHistory([entry, ...mockHistory]);
+  mockHistory = [entry, ...mockHistory];
   return {
     entry: mockHistory[0],
+    history: [...mockHistory],
     stale: false,
-    connectionRevision: mockConnectionRevision,
+    identity: job.identity,
+    historyDurable: true,
+    historyRevision: ++mockHistoryRevision,
   };
 }
 
@@ -166,61 +173,74 @@ export async function discardTemp(path: string): Promise<void> {
   if (isDesktop) return invoke<void>("discard_temp", { path });
 }
 
-export async function deleteRemote(id: string, connectionRevision: string): Promise<DeleteResult> {
+export async function deleteRemote(id: string, identity: ConnectionIdentity): Promise<DeleteResult> {
   if (isDesktop) {
-    return invoke<DeleteResult>("delete_remote", { id, connectionRevision });
+    return invoke<DeleteResult>("delete_remote", { id, identity });
   }
-  if (connectionRevision !== mockConnectionRevision) {
-    return { history: null, stale: true, connectionRevision };
+  if (!mockCurrent(identity)) {
+    return { history: null, stale: true, identity, historyDurable: null, historyRevision: null };
   }
+  if (!mockHistory.some((entry) => entry.id === id)) throw { code: "stale_profile" };
   mockHistory = mockHistory.filter((entry) => entry.id !== id);
   return {
     history: mockHistory.map((entry) => ({ ...entry })),
     stale: false,
-    connectionRevision,
+    identity,
+    historyDurable: true,
+    historyRevision: ++mockHistoryRevision,
   };
 }
 
 export async function deleteRemoteMany(
   ids: string[],
-  connectionRevision: string,
+  identity: ConnectionIdentity,
 ): Promise<BulkDeleteResult> {
   if (isDesktop) {
-    return invoke<BulkDeleteResult>("delete_remote_many", { ids, connectionRevision });
+    return invoke<BulkDeleteResult>("delete_remote_many", { ids, identity });
   }
-  if (connectionRevision !== mockConnectionRevision) {
+  if (!mockCurrent(identity)) {
     return {
       history: null,
       stale: true,
-      connectionRevision,
+      identity,
+      historyDurable: null,
+      historyRevision: null,
       outcomes: ids.map((id) => ({ id, status: "notAttempted" as const })),
     };
   }
   const removed = new Set(ids);
+  if (removed.size !== ids.length) throw { code: "unsupported" };
+  if (ids.some((id) => !mockHistory.some((entry) => entry.id === id))) throw { code: "stale_profile" };
   mockHistory = mockHistory.filter((entry) => !removed.has(entry.id));
   return {
     history: mockHistory.map((entry) => ({ ...entry })),
     stale: false,
-    connectionRevision,
+    identity,
+    historyDurable: true,
+    historyRevision: ++mockHistoryRevision,
     outcomes: ids.map((id) => ({ id, status: "deleted" as const })),
   };
 }
 
-export async function syncHistory(connectionRevision: string): Promise<SyncResult> {
-  if (isDesktop) return invoke<SyncResult>("sync_history", { connectionRevision });
-  if (connectionRevision !== mockConnectionRevision) {
+export async function syncHistory(identity: ConnectionIdentity): Promise<SyncResult> {
+  if (isDesktop) return invoke<SyncResult>("sync_history", { identity });
+  if (!mockCurrent(identity)) {
     return {
       history: null,
       logsAvailable: null,
       stale: true,
-      connectionRevision,
+      identity,
+      historyDurable: null,
+      historyRevision: null,
     };
   }
   return {
     history: mockHistory.map((entry) => ({ ...entry })),
     logsAvailable: true,
     stale: false,
-    connectionRevision,
+    identity,
+    historyDurable: true,
+    historyRevision: mockHistoryRevision,
   };
 }
 

@@ -10,12 +10,13 @@ interface Props {
   t: (key: string, values?: Record<string, string | number>) => string;
   onCopy: (entry: HistoryEntry) => void;
   onDelete: (entry: HistoryEntry) => void;
-  onBulkDelete: (ids: string[], connectionRevision: string) => void;
+  onBulkDelete: (entries: HistoryEntry[]) => void;
   onRefresh: () => void;
   syncing: boolean;
   logsAvailable: boolean;
-  syncWarning: boolean;
-  connectionRevision: string | null;
+  syncWarning: string | null;
+  deleteEnabled: boolean;
+  transitioning: boolean;
 }
 
 function formatTime(value: string): string {
@@ -34,26 +35,21 @@ export default function HistoryList({
   syncing,
   logsAvailable,
   syncWarning,
-  connectionRevision,
+  deleteEnabled,
+  transitioning,
 }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectAll = useRef<HTMLInputElement>(null);
-  const visibleEntries = entries.filter(
-    (entry) =>
-      connectionRevision !== null &&
-      entry.connectionRevision === connectionRevision &&
-      entry.serverUrl !== undefined,
-  );
-  const ids = visibleEntries.map((entry) => entry.id);
-  const selectedEntries = visibleEntries.filter((entry) => selected.has(entry.id));
+  const ids = entries.map((entry) => entry.id);
+  const selectedEntries = entries.filter((entry) => selected.has(entry.id));
   const allSelected =
-    visibleEntries.length > 0 && selectedEntries.length === visibleEntries.length;
+    entries.length > 0 && selectedEntries.length === entries.length;
 
   useEffect(() => {
     setSelected((current) =>
-      pruneSelection(current, visibleEntries.map((entry) => entry.id)),
+      pruneSelection(current, entries.map((entry) => entry.id)),
     );
-  }, [entries, connectionRevision]);
+  }, [entries]);
 
   useEffect(() => {
     if (selectAll.current) {
@@ -62,29 +58,32 @@ export default function HistoryList({
   }, [selected, allSelected]);
 
   const toggleAll = () => setSelected(allSelected ? new Set() : new Set(ids));
-  const selectedIds = selectedEntries.map((entry) => entry.id);
 
   return (
     <section className="ledger-panel history-panel">
       <div className="panel-head">
         <h2>{t("historyTitle")}</h2>
         <div className="row tight">
-          <span className="count">{visibleEntries.length}</span>
-          <button className="link small" onClick={onRefresh} disabled={syncing}>
+          <span className="count">{entries.length}</span>
+          <button className="link small" onClick={onRefresh} disabled={syncing || transitioning}>
             {syncing ? t("syncing") : t("refresh")}
           </button>
         </div>
       </div>
 
-      {syncWarning && <p className="hint sync-warning">{t("syncWarning")}</p>}
+      {syncWarning && <p className="hint sync-warning">{t(syncWarning)}</p>}
+      {!deleteEnabled && !transitioning && entries.length > 0 && (
+        <p className="hint sync-warning">{t("errors.history_unavailable")}</p>
+      )}
 
-      {visibleEntries.length > 0 && (
+      {entries.length > 0 && (
         <div className="bulk-bar">
           <label className="select-all">
             <input
               ref={selectAll}
               type="checkbox"
               checked={allSelected}
+              disabled={!deleteEnabled}
               onChange={toggleAll}
               aria-label={t("selectAll")}
             />
@@ -97,9 +96,8 @@ export default function HistoryList({
               </span>
               <button
                 className="link small danger"
-                onClick={() =>
-                  connectionRevision !== null && onBulkDelete(selectedIds, connectionRevision)
-                }
+                disabled={!deleteEnabled}
+                onClick={() => onBulkDelete(selectedEntries)}
               >
                 {t("deleteSelected")}
               </button>
@@ -108,11 +106,11 @@ export default function HistoryList({
         </div>
       )}
 
-      {visibleEntries.length === 0 ? (
+      {entries.length === 0 ? (
         <p className="muted">{t("historyEmpty")}</p>
       ) : (
         <ul className="history">
-          {visibleEntries.map((entry) => {
+          {entries.map((entry) => {
             const count = entry.downloads ?? 0;
             const downloadsLabel =
               count === 1 ? t("downloadOne") : t("downloadsCount", { count });
@@ -136,6 +134,7 @@ export default function HistoryList({
                   type="checkbox"
                   className="history-check"
                   checked={selected.has(entry.id)}
+                  disabled={!deleteEnabled}
                   onChange={() => setSelected((current) => toggleSelection(current, entry.id))}
                   aria-label={t("selectFile", { name: entry.name })}
                 />
@@ -155,10 +154,10 @@ export default function HistoryList({
                     <span className={expiryClass}>{expiryLabel}</span>
                   </div>
                   <div className="history-actions">
-                    <button className="link small" onClick={() => onCopy(entry)}>
+                    <button className="link small" disabled={transitioning} onClick={() => onCopy(entry)}>
                       {t("copy")}
                     </button>
-                    <button className="link small danger" onClick={() => onDelete(entry)}>
+                    <button className="link small danger" disabled={!deleteEnabled} onClick={() => onDelete(entry)}>
                       {t("deleteRemote")}
                     </button>
                   </div>

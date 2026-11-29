@@ -1,3 +1,4 @@
+mod atomic_file;
 mod commands;
 mod credentials;
 mod error;
@@ -42,6 +43,7 @@ pub fn run() {
                 .app_config_dir()
                 .map_err(|error| format!("could not resolve app data directory: {error}"))?;
             app.manage(AppState::new(data_dir));
+            commands::schedule_credential_cleanup(app.handle().clone());
             zip::cleanup_stale_temp();
 
             let open = MenuItem::with_id(app, "open", "Open Gokapi Desktop", true, None::<&str>)?;

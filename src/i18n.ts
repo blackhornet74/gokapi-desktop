@@ -97,6 +97,7 @@ const en: Messages = {
   lastDownloadHint: "Last download requires the Logs permission on the API key.",
   lastDownloadUnavailable: "last download unavailable",
   syncWarning: "Sent mirrors the server. Add the View permission to the API key to sync.",
+  syncUnavailable: "Sent could not be refreshed. Showing any locally available items.",
   deletedFromServer: "Deleted from the server.",
   clearHistory: "Clear history",
   clearHistoryConfirm:
@@ -161,6 +162,9 @@ const en: Messages = {
     redirect: "The server tried to redirect the request. Use the canonical server URL.",
     cancelled: "Upload cancelled.",
     keyring_unavailable: "The system credential store is unavailable.",
+    connection_blocked: "The saved connection cannot be opened safely. Its configuration has been left intact.",
+    connection_uncertain: "The save could not be confirmed. Retry loading the connection.",
+    history_unavailable: "Refresh Sent successfully before deleting from the server.",
     key_required: "Enter the API key for the new server before changing the server URL.",
     stale_profile: "The server changed. Refresh the Sent list and try again.",
     stale_connection:
@@ -268,6 +272,7 @@ const it: Messages = {
   lastDownloadHint: "L''ultimo download richiede il permesso Logs sulla chiave API.",
   lastDownloadUnavailable: "ultimo download non disponibile",
   syncWarning: "Inviati riflette il server. Aggiungi il permesso View alla chiave API per sincronizzare.",
+  syncUnavailable: "Impossibile aggiornare Inviati. Sono mostrati gli elementi eventualmente disponibili in locale.",
   deletedFromServer: "Eliminato dal server.",
   clearHistory: "Svuota cronologia",
   clearHistoryConfirm:
@@ -331,6 +336,9 @@ const it: Messages = {
     redirect: "Il server ha tentato un reindirizzamento. Usa l'URL canonico del server.",
     cancelled: "Caricamento annullato.",
     keyring_unavailable: "L'archivio credenziali di sistema non è disponibile.",
+    connection_blocked: "Impossibile aprire in sicurezza la connessione salvata. La configurazione è rimasta intatta.",
+    connection_uncertain: "Impossibile confermare il salvataggio. Riprova a caricare la connessione.",
+    history_unavailable: "Aggiorna Inviati prima di eliminare file dal server.",
     key_required: "Inserisci la chiave API del nuovo server prima di cambiare l'URL.",
     stale_profile: "Il server è cambiato. Aggiorna Inviati e riprova.",
     stale_connection:

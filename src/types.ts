@@ -8,7 +8,12 @@ export interface Settings {
   refreshSeconds: number;
 }
 
-export interface HistoryEntry {
+export interface ConnectionIdentity {
+  serverUrl: string;
+  connectionRevision: string;
+}
+
+export interface HistoryEntry extends ConnectionIdentity {
   id: string;
   name: string;
   url: string;
@@ -16,15 +21,10 @@ export interface HistoryEntry {
   downloads?: number;
   lastDownload?: string | null;
   expiresAt?: string | null;
-  serverUrl?: string;
-  connectionRevision?: string;
 }
 
-export interface SyncResult {
-  history: HistoryEntry[] | null;
+export interface SyncResult extends DeleteResult {
   logsAvailable: boolean | null;
-  stale: boolean;
-  connectionRevision: string;
 }
 
 export interface Bootstrap {
@@ -35,6 +35,9 @@ export interface Bootstrap {
   version: string;
   connectionRevision: string | null;
   connectionSuspended: boolean;
+  connectionBlocked: boolean;
+  historyDurable: boolean;
+  historyRevision: number;
 }
 
 export interface ServerInfo {
@@ -55,20 +58,20 @@ export interface UploadJob {
   name: string;
   isFolder: boolean;
   temporary: boolean;
-  connectionRevision: string;
+  identity: ConnectionIdentity;
   options: UploadOptions;
 }
 
-export interface UploadResult {
+export interface UploadResult extends DeleteResult {
   entry: HistoryEntry | null;
-  stale: boolean;
-  connectionRevision: string;
 }
 
 export interface DeleteResult {
   history: HistoryEntry[] | null;
   stale: boolean;
-  connectionRevision: string;
+  identity: ConnectionIdentity;
+  historyDurable: boolean | null;
+  historyRevision: number | null;
 }
 
 export type DeleteStatus = "deleted" | "alreadyAbsent" | "failed" | "notAttempted";
@@ -78,15 +81,13 @@ export interface DeleteEntryResult {
   status: DeleteStatus;
 }
 
-export interface BulkDeleteResult {
-  history: HistoryEntry[] | null;
-  stale: boolean;
-  connectionRevision: string;
+export interface BulkDeleteResult extends DeleteResult {
   outcomes: DeleteEntryResult[];
 }
 
 export interface ProgressEvent {
   id: string;
+  identity: ConnectionIdentity;
   sent: number;
   total: number;
 }

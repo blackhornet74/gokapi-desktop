@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::error::CommandError;
-use crate::state::HistoryEntry;
+use crate::state::{ConnectionIdentity, ConnectionSnapshot, HistoryEntry};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +35,7 @@ pub struct ServerInfo {
 #[serde(rename_all = "camelCase")]
 struct Progress {
     id: String,
+    identity: ConnectionIdentity,
     sent: u64,
     total: u64,
 }
@@ -158,7 +159,7 @@ fn map_reqwest(error: reqwest::Error) -> CommandError {
 
 pub struct UploadRequest {
     pub server: Url,
-    pub key: String,
+    pub snapshot: Arc<ConnectionSnapshot>,
     pub path: PathBuf,
     pub display_name: String,
     pub options: UploadOptions,
@@ -202,14 +203,14 @@ pub async fn upload_path(
 ) -> Result<HistoryEntry, CommandError> {
     let UploadRequest {
         server,
-        key,
+        snapshot,
         path,
         display_name,
         options,
         job_id,
         token,
     } = request;
-    let info = probe(&server, &key).await?;
+    let info = probe(&server, &snapshot.api_key).await?;
     if info.e2e {
         return Err(CommandError::new("e2e_required"));
     }
@@ -239,6 +240,7 @@ pub async fn upload_path(
     ));
     let progress_app = app.clone();
     let progress_id = job_id.clone();
+    let progress_identity = snapshot.identity.clone();
     let stream = tokio_util::io::ReaderStream::new(file).map(move |item| {
         if let Ok(chunk) = &item {
             let current =
@@ -250,6 +252,7 @@ pub async fn upload_path(
                     "upload-progress",
                     Progress {
                         id: progress_id.clone(),
+                        identity: progress_identity.clone(),
                         sent: current,
                         total,
                     },
@@ -271,7 +274,7 @@ pub async fn upload_path(
 
     let request = client(Duration::from_secs(1800))?
         .post(endpoint)
-        .header("apikey", key)
+        .header("apikey", &snapshot.api_key)
         .multipart(form);
 
     let response = tokio::select! {
@@ -320,8 +323,7 @@ pub async fn upload_path(
         downloads: parsed.file.download_count,
         last_download: None,
         expires_at: expiry_timestamp(parsed.file.unlimited_time, parsed.file.expire_at),
-        server_url: Some(server.to_string()),
-        connection_revision: None,
+        identity: snapshot.identity.clone(),
     })
 }
 
@@ -406,7 +408,11 @@ fn iso_timestamp(seconds: i64) -> Option<String> {
         .map(|date| date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
-pub async fn list_history(server: &Url, key: &str) -> Result<ServerHistory, CommandError> {
+pub async fn list_history(
+    server: &Url,
+    snapshot: &ConnectionSnapshot,
+) -> Result<ServerHistory, CommandError> {
+    let key = &snapshot.api_key;
     let endpoint = server
         .join("api/files/list")
         .map_err(|_| CommandError::new("invalid_url"))?;
@@ -454,8 +460,7 @@ pub async fn list_history(server: &Url, key: &str) -> Result<ServerHistory, Comm
                 .get(&file.id)
                 .and_then(|seconds| iso_timestamp(*seconds)),
             expires_at: expiry_timestamp(file.unlimited_time, file.expire_at),
-            server_url: Some(server.to_string()),
-            connection_revision: None,
+            identity: snapshot.identity.clone(),
         });
     }
     entries.sort_by(|left, right| right.time.cmp(&left.time));

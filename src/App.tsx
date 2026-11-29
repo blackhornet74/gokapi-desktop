@@ -10,11 +10,13 @@ import * as api from "./api";
 import { translate } from "./i18n";
 import { filterActivePaths } from "./dedupe";
 import { suggestArchiveName } from "./archive";
-import { currentHistory } from "./history";
+import { connectionIdentity, currentHistory, sameIdentity } from "./history";
 import { clampUploadLimit } from "./numbers";
 import { sameServerUrl } from "./url";
 import type {
   Bootstrap,
+  ConnectionIdentity,
+  DeleteResult,
   HistoryEntry,
   Language,
   ProgressEvent,
@@ -43,8 +45,14 @@ type ArchivePrompt = {
   items: UploadCandidate[];
   options: UploadOptions;
   suggestedName: string;
-  connectionRevision: string;
+  identity: ConnectionIdentity;
 };
+
+function holdActions() {
+  let release!: () => void;
+  const done = new Promise<void>((resolve) => { release = resolve; });
+  return { done, release };
+}
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
@@ -62,18 +70,31 @@ export default function App() {
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [logsAvailable, setLogsAvailable] = useState(true);
-  const [syncWarning, setSyncWarning] = useState(false);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
+  const [historyDurable, setHistoryDurable] = useState(false);
+  const [transitioning, setTransitioning] = useState(false);
 
   const queueRef = useRef<QueueItem[]>([]);
-  const runningRef = useRef(false);
+  const runningRef = useRef<symbol | null>(null);
   const cancelledRef = useRef(false);
   const currentRef = useRef<{ key: string; uploadId: string } | null>(null);
   const availableRef = useRef<AvailableUpdate | null>(null);
-  const syncInFlight = useRef(false);
+  const syncInFlight = useRef<symbol | null>(null);
   const syncQueued = useRef(false);
-  const historyVersion = useRef(0);
+  const historyRevision = useRef(0);
   const bootRef = useRef<Bootstrap | null>(null);
   const loadSequence = useRef(0);
+  const awaitingBootstrap = useRef<ReturnType<typeof holdActions> | null>(null);
+  const actionSequence = useRef(0);
+  const transition = useRef<Promise<void> | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+
+  const actionIdentity = useCallback(() => (
+    transition.current || awaitingBootstrap.current ? null : connectionIdentity(bootRef.current)
+  ), []);
+  const isCurrent = useCallback((identity: ConnectionIdentity, sequence = actionSequence.current) => (
+    sequence === actionSequence.current && sameIdentity(identity, actionIdentity())
+  ), [actionIdentity]);
 
   const language: Language = boot?.settings.language === "it" ? "it" : "en";
   const refreshSeconds = boot?.settings.refreshSeconds ?? 60;
@@ -83,75 +104,90 @@ export default function App() {
   );
 
   const showToast = useCallback((message: string) => {
+    window.clearTimeout(toastTimer.current);
     setToast(message);
-    window.setTimeout(() => setToast(null), 3200);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const applyHistory = useCallback((result: DeleteResult, identity: ConnectionIdentity) => {
+    if (result.stale || !sameIdentity(identity, result.identity) || !result.history ||
+        result.historyRevision === null || result.historyRevision < historyRevision.current ||
+        result.history.some((row) => !sameIdentity(row, identity))) return false;
+    historyRevision.current = result.historyRevision;
+    setHistory(result.history);
+    setHistoryDurable(result.historyDurable === true);
+    return true;
   }, []);
 
   const refreshHistory = useCallback(
     async (manual = false) => {
       if (!api.isDesktop) return;
-      const requestBoot = bootRef.current;
-      if (!requestBoot?.keyPresent || !requestBoot.connectionRevision) return;
-      const requestRevision = requestBoot.connectionRevision;
+      const identity = actionIdentity();
+      if (!identity) return;
+      const sequence = actionSequence.current;
       if (syncInFlight.current) {
         syncQueued.current = true;
         return;
       }
-      syncInFlight.current = true;
+      const request = Symbol();
+      syncInFlight.current = request;
       setSyncing(true);
-      const version = historyVersion.current;
       try {
-        const result = await api.syncHistory(requestRevision);
-        const currentBoot = bootRef.current;
-        const stillCurrent =
-          currentBoot?.connectionRevision === requestRevision &&
-          version === historyVersion.current;
-        if (stillCurrent && !result.stale) {
-          setHistory(
-            currentHistory(
-              result.history ?? [],
-              currentBoot.settings.serverUrl,
-              currentBoot.connectionRevision,
-            ),
-          );
-          setLogsAvailable(result.logsAvailable ?? true);
-          setSyncWarning(false);
-        } else if (stillCurrent && result.stale) {
-          // A mutation on the same connection won the race: request a fresh
-          // snapshot without publishing the older HTTP result.
+        const result = await api.syncHistory(identity);
+        if (!isCurrent(identity, sequence) || !sameIdentity(identity, result.identity)) return;
+        if (!applyHistory(result, identity)) {
           syncQueued.current = true;
+          return;
         }
+        setLogsAvailable(result.logsAvailable ?? true);
+        setSyncWarning(null);
       } catch (error) {
-        const currentBoot = bootRef.current;
-        if (currentBoot?.connectionRevision !== requestRevision) return;
+        if (!isCurrent(identity, sequence)) return;
         const code = api.errorCode(error);
-        if (code === "unauthorized" || code === "forbidden") {
-          setSyncWarning(true);
-          if (manual) showToast(t("syncWarning"));
-        } else if (manual) {
-          showToast(t(`errors.${code}`));
-        }
+        const warning = code === "unauthorized" || code === "forbidden"
+          ? "syncWarning" : "syncUnavailable";
+        setSyncWarning(warning);
+        if (manual) showToast(t(warning));
       } finally {
-        syncInFlight.current = false;
-        setSyncing(false);
-        if (syncQueued.current) {
-          syncQueued.current = false;
-          window.setTimeout(() => {
-            void refreshHistory(false);
-          }, 0);
+        if (syncInFlight.current === request) {
+          syncInFlight.current = null;
+          setSyncing(false);
+          if (syncQueued.current) {
+            syncQueued.current = false;
+            window.setTimeout(() => {
+              if (isCurrent(identity, sequence)) void refreshHistory(false);
+            }, 0);
+          }
         }
       }
     },
-    [showToast, t],
+    [actionIdentity, applyHistory, isCurrent, showToast, t],
   );
 
   const applyView = useCallback((data: Bootstrap) => {
+    const previous = connectionIdentity(bootRef.current);
+    const changed = !sameIdentity(previous, connectionIdentity(data));
     bootRef.current = data;
     setBoot(data);
-    setHistory(
-      currentHistory(data.history, data.settings.serverUrl, data.connectionRevision),
-    );
-    historyVersion.current += 1;
+    setHistory(currentHistory(data.history, connectionIdentity(data)));
+    setHistoryDurable(data.historyDurable);
+    if (changed) {
+      setLogsAvailable(true);
+      setSyncWarning(null);
+      if (previous) {
+        runningRef.current = null;
+        currentRef.current = null;
+        queueRef.current = queueRef.current.map((item) => {
+          if (!sameIdentity(item.identity, previous) || !["queued", "uploading"].includes(item.status)) return item;
+          if (item.status === "queued" && item.temporary) void api.discardTemp(item.path);
+          return { ...item, status: "stale", error: "stale_connection" };
+        });
+        setQueue([...queueRef.current]);
+        setArchivePrompt(null);
+        setPassword("");
+      }
+    }
+    historyRevision.current = data.historyRevision;
     setDays(data.settings.days);
     setDownloads(data.settings.downloads);
     setWizard(!data.keyPresent || !data.settings.serverUrl);
@@ -159,13 +195,19 @@ export default function App() {
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current;
+    const pending = awaitingBootstrap.current ?? holdActions();
+    awaitingBootstrap.current = pending;
     try {
       const data = await api.bootstrap();
-      if (sequence !== loadSequence.current) return;
+      if (sequence !== loadSequence.current) return null;
       applyView(data);
+      awaitingBootstrap.current = null;
+      pending.release();
       setFatal(null);
+      return data;
     } catch {
       if (sequence === loadSequence.current) setFatal("unknown");
+      return null;
     }
   }, [applyView]);
 
@@ -174,9 +216,9 @@ export default function App() {
   }, [load]);
 
   useEffect(() => {
-    if (!boot?.keyPresent || !boot.settings.serverUrl) return;
+    if (transitioning || !boot?.keyPresent || !boot.settings.serverUrl) return;
     void refreshHistory(false);
-  }, [boot, refreshHistory]);
+  }, [boot, refreshHistory, transitioning]);
 
   useEffect(() => {
     if (!boot?.keyPresent || !boot.settings.serverUrl || !api.isDesktop) return;
@@ -190,16 +232,18 @@ export default function App() {
   useEffect(() => {
     if (!api.isDesktop) return;
     const unlisten = listen<ProgressEvent>("upload-progress", (event) => {
-      const { id, sent, total } = event.payload;
+      const { id, identity, sent, total } = event.payload;
+      if (!isCurrent(identity)) return;
       queueRef.current = queueRef.current.map((item) =>
-        item.key === id ? { ...item, sent, total } : item,
+        item.key === id && item.status === "uploading" && sameIdentity(item.identity, identity)
+          ? { ...item, sent, total } : item,
       );
       setQueue([...queueRef.current]);
     });
     return () => {
       void unlisten.then((off) => off());
     };
-  }, []);
+  }, [isCurrent]);
 
   const patch = useCallback((key: string, values: Partial<QueueItem>) => {
     queueRef.current = queueRef.current.map((item) =>
@@ -208,12 +252,13 @@ export default function App() {
     setQueue([...queueRef.current]);
   }, []);
 
-  const notify = useCallback(async (count: number) => {
-    if (!api.isDesktop) return;
+  const notify = useCallback(async (count: number, identity: ConnectionIdentity, sequence: number) => {
+    if (!api.isDesktop || !isCurrent(identity, sequence)) return;
     try {
       let granted = await isPermissionGranted();
+      if (!isCurrent(identity, sequence)) return;
       if (!granted) granted = (await requestPermission()) === "granted";
-      if (granted) {
+      if (granted && isCurrent(identity, sequence)) {
         await sendNotification({
           title: translate(language, "notifyDoneTitle"),
           body: translate(language, "notifyDoneBody", { count }),
@@ -222,19 +267,30 @@ export default function App() {
     } catch {
       /* notifications are optional */
     }
-  }, [language]);
+  }, [isCurrent, language]);
 
   const runQueue = useCallback(async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
+    if (runningRef.current || !actionIdentity()) return;
+    const runner = Symbol();
+    runningRef.current = runner;
     cancelledRef.current = false;
-    const links: string[] = [];
-    let batchRevision = "";
+    let batch: { identity: ConnectionIdentity; links: string[] } | null = null;
     for (;;) {
+      if (transition.current) await transition.current;
+      if (awaitingBootstrap.current) await awaitingBootstrap.current.done;
+      if (runningRef.current !== runner) return;
+      if (!actionIdentity()) break;
       if (cancelledRef.current) break;
       const next = queueRef.current.find((item) => item.status === "queued");
       if (!next) break;
-      batchRevision = next.connectionRevision;
+      if (!isCurrent(next.identity)) {
+        patch(next.key, { status: "stale", error: "stale_connection" });
+        if (next.temporary) void api.discardTemp(next.path);
+        continue;
+      }
+      if (!batch || !sameIdentity(batch.identity, next.identity)) {
+        batch = { identity: next.identity, links: [] };
+      }
       patch(next.key, { status: "uploading", sent: 0 });
       currentRef.current = { key: next.key, uploadId: next.key };
       try {
@@ -244,58 +300,67 @@ export default function App() {
           name: next.name,
           isFolder: next.isFolder,
           temporary: Boolean(next.temporary),
-          connectionRevision: next.connectionRevision,
+          identity: next.identity,
           options: next.options,
         });
-        const currentBoot = bootRef.current;
-        if (result.stale) {
+        if (transition.current) await transition.current;
+        if (awaitingBootstrap.current) await awaitingBootstrap.current.done;
+        if (runningRef.current !== runner) return;
+        if (!isCurrent(next.identity)) continue;
+        if (result.stale || !sameIdentity(next.identity, result.identity)) {
           patch(next.key, { status: "stale", error: "stale_connection" });
-        } else if (currentBoot?.connectionRevision === result.connectionRevision) {
+        } else {
           const entry = result.entry;
-          if (entry) {
+          if (entry && sameIdentity(entry, next.identity)) {
             patch(next.key, { status: "done", sent: next.size ?? 0 });
-            links.push(entry.url);
-            historyVersion.current += 1;
-            setHistory((current) => [entry, ...current]);
+            batch.links.push(entry.url);
+            applyHistory(result, next.identity);
           } else {
             patch(next.key, { status: "failed", error: "invalid_response" });
           }
-        } else {
-          patch(next.key, { status: "stale", error: "stale_connection" });
-          syncQueued.current = true;
         }
       } catch (error) {
+        if (next.temporary) void api.discardTemp(next.path);
+        if (transition.current) await transition.current;
+        if (awaitingBootstrap.current) await awaitingBootstrap.current.done;
+        if (runningRef.current !== runner) return;
+        if (!isCurrent(next.identity)) continue;
         const code = api.errorCode(error);
         patch(next.key, {
           status: code === "cancelled" ? "cancelled" : "failed",
           error: code,
         });
-        if (next.temporary) void api.discardTemp(next.path);
         // The request may have reached the server even if the response was
         // lost or rejected locally. Reconcile the current connection instead
         // of assuming the share does not exist.
         void refreshHistory(false);
       }
     }
-    runningRef.current = false;
+    runningRef.current = null;
     currentRef.current = null;
-    if (links.length && bootRef.current?.connectionRevision === batchRevision) {
+    if (batch?.links.length && isCurrent(batch.identity)) {
+      const { identity, links } = batch;
+      const sequence = actionSequence.current;
+      void refreshHistory(false);
       try {
         await api.copyText(links.join("\n"));
-        showToast(t("copied") + (links.length > 1 ? ` (${links.length})` : ""));
+        if (isCurrent(identity, sequence)) {
+          showToast(t("copied") + (links.length > 1 ? ` (${links.length})` : ""));
+        }
       } catch (error) {
-        showToast(t(`errors.${api.errorCode(error)}`));
+        if (isCurrent(identity, sequence)) showToast(t(`errors.${api.errorCode(error)}`));
       }
-      void notify(links.length);
-      void refreshHistory(false);
+      void notify(links.length, identity, sequence);
     }
-  }, [notify, patch, refreshHistory, showToast, t]);
+  }, [actionIdentity, applyHistory, isCurrent, notify, patch, refreshHistory, showToast, t]);
+
+  useEffect(() => {
+    if (!transitioning && boot?.keyPresent) void runQueue();
+  }, [boot, runQueue, transitioning]);
 
   const enqueue = useCallback(
-    (items: UploadCandidate[], options: UploadOptions) => {
-      const currentBoot = bootRef.current;
-      const connectionRevision = currentBoot?.connectionRevision;
-      if (!connectionRevision) return;
+    (items: UploadCandidate[], options: UploadOptions, identity: ConnectionIdentity) => {
+      if (!isCurrent(identity)) return;
       const unique = items.filter(
         (item, index) => items.findIndex((candidate) => candidate.path === item.path) === index,
       );
@@ -309,7 +374,7 @@ export default function App() {
         isFolder: Boolean(item.isFolder),
         temporary: Boolean(item.temporary),
         status: "queued",
-        connectionRevision,
+        identity,
         options,
         sent: 0,
         size: undefined,
@@ -318,13 +383,13 @@ export default function App() {
       setQueue([...queueRef.current]);
       void runQueue();
     },
-    [runQueue],
+    [isCurrent, runQueue],
   );
 
   const requestUploadFor = useCallback(
-    (items: UploadCandidate[], options: UploadOptions, connectionRevision: string) => {
-      if (bootRef.current?.connectionRevision !== connectionRevision) {
-        showToast(t("errors.stale_connection"));
+    (items: UploadCandidate[], options: UploadOptions, identity: ConnectionIdentity, sequence = actionSequence.current) => {
+      if (!isCurrent(identity, sequence)) {
+        for (const item of items) if (item.temporary) void api.discardTemp(item.path);
         return;
       }
       const unique = items.filter(
@@ -334,7 +399,7 @@ export default function App() {
       const fresh = unique.filter((item) => allowed.has(item.path));
       if (!fresh.length) return;
       if (fresh.length === 1) {
-        enqueue(fresh, options);
+        enqueue(fresh, options, identity);
         setPassword("");
         return;
       }
@@ -342,19 +407,18 @@ export default function App() {
         items: fresh,
         options,
         suggestedName: suggestArchiveName(fresh.map((item) => item.path)),
-        connectionRevision,
+        identity,
       });
     },
-    [enqueue, showToast, t],
+    [enqueue, isCurrent],
   );
 
   const requestUpload = useCallback(
     (items: UploadCandidate[], options: UploadOptions) => {
-      const connectionRevision = bootRef.current?.connectionRevision;
-      if (!connectionRevision) return;
-      requestUploadFor(items, options, connectionRevision);
+      const identity = actionIdentity();
+      if (identity) requestUploadFor(items, options, identity);
     },
-    [requestUploadFor],
+    [actionIdentity, requestUploadFor],
   );
 
 
@@ -362,8 +426,9 @@ export default function App() {
 
   const pickFiles = useCallback(async () => {
     if (!api.isDesktop) return;
-    const intentRevision = bootRef.current?.connectionRevision;
-    if (!intentRevision) return;
+    const identity = actionIdentity();
+    if (!identity) return;
+    const sequence = actionSequence.current;
     try {
       const selection = await openDialog({
         multiple: true,
@@ -375,18 +440,20 @@ export default function App() {
       requestUploadFor(
         paths.map((path) => ({ path, name: path.split(/[\\/]/).pop() || path })),
         currentOptions(),
-        intentRevision,
+        identity,
+        sequence,
       );
     } catch {
-      showToast(t("pickFailed"));
+      if (isCurrent(identity, sequence)) showToast(t("pickFailed"));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestUploadFor, days, downloads, password, showToast, t]);
+  }, [actionIdentity, isCurrent, requestUploadFor, days, downloads, password, showToast, t]);
 
   const pickFolder = useCallback(async () => {
     if (!api.isDesktop) return;
-    const intentRevision = bootRef.current?.connectionRevision;
-    if (!intentRevision) return;
+    const identity = actionIdentity();
+    if (!identity) return;
+    const sequence = actionSequence.current;
     try {
       const selection = await openDialog({
         multiple: false,
@@ -403,13 +470,14 @@ export default function App() {
           },
         ],
         currentOptions(),
-        intentRevision,
+        identity,
+        sequence,
       );
     } catch {
-      showToast(t("pickFailed"));
+      if (isCurrent(identity, sequence)) showToast(t("pickFailed"));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestUploadFor, days, downloads, password, showToast, t]);
+  }, [actionIdentity, isCurrent, requestUploadFor, days, downloads, password, showToast, t]);
 
   useEffect(() => {
     if (!api.isDesktop) return;
@@ -422,26 +490,29 @@ export default function App() {
   }, [pickFiles]);
 
   const pasteFromClipboard = useCallback(async () => {
-    const intentRevision = bootRef.current?.connectionRevision;
-    if (!intentRevision) return;
+    const identity = actionIdentity();
+    if (!identity) return;
+    const sequence = actionSequence.current;
     try {
       const image = await api.pasteImage();
       if (!image) {
-        showToast(t("pasteEmpty"));
+        if (isCurrent(identity, sequence)) showToast(t("pasteEmpty"));
         return;
       }
       requestUploadFor(
         [{ path: image.path, name: image.name, temporary: true }],
         currentOptions(),
-        intentRevision,
+        identity,
+        sequence,
       );
     } catch {
-      showToast(t("pasteFailed"));
+      if (isCurrent(identity, sequence)) showToast(t("pasteFailed"));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestUploadFor, days, downloads, password, showToast, t]);
+  }, [actionIdentity, isCurrent, requestUploadFor, days, downloads, password, showToast, t]);
 
   const cancelAll = useCallback(() => {
+    if (!actionIdentity()) return;
     cancelledRef.current = true;
     const queuedTemporary = queueRef.current
       .filter((item) => item.status === "queued" && item.temporary)
@@ -456,78 +527,66 @@ export default function App() {
     if (currentRef.current) {
       void api.cancelUpload(currentRef.current.uploadId);
     }
-  }, []);
+  }, [actionIdentity]);
 
   const clearFinished = useCallback(() => {
+    if (!actionIdentity()) return;
     queueRef.current = queueRef.current.filter(
       (item) => item.status === "queued" || item.status === "uploading",
     );
     setQueue([...queueRef.current]);
-  }, []);
+  }, [actionIdentity]);
 
   const copyLink = useCallback(
-    async (url: string) => {
+    async (entry: HistoryEntry) => {
+      const sequence = actionSequence.current;
+      if (!isCurrent(entry, sequence)) return;
       try {
-        await api.copyText(url);
-        showToast(t("copied"));
+        await api.copyText(entry.url);
+        if (isCurrent(entry, sequence)) showToast(t("copied"));
       } catch (error) {
-        showToast(t(`errors.${api.errorCode(error)}`));
+        if (isCurrent(entry, sequence)) showToast(t(`errors.${api.errorCode(error)}`));
       }
     },
-    [showToast, t],
+    [isCurrent, showToast, t],
   );
 
   const deleteRemote = useCallback(
     async (entry: HistoryEntry) => {
-      const intent = {
-        id: entry.id,
-        revision: entry.connectionRevision,
-        name: entry.name,
-      };
-      if (!intent.revision) return;
-      if (!(await window.confirm(t("deleteConfirm", { name: intent.name })))) return;
+      const { id, name, serverUrl, connectionRevision } = entry;
+      const identity = { serverUrl, connectionRevision };
+      const sequence = actionSequence.current;
+      if (!isCurrent(identity, sequence)) return;
+      if (!(await window.confirm(t("deleteConfirm", { name }))) || !isCurrent(identity, sequence)) return;
       try {
-        const result = await api.deleteRemote(intent.id, intent.revision);
-        const currentBoot = bootRef.current;
-        if (currentBoot?.connectionRevision !== intent.revision || result.stale) {
-          showToast(t("errors.stale_connection"));
-          void refreshHistory(true);
-          return;
-        }
-        if (result.history) {
-          setHistory(
-            currentHistory(result.history, currentBoot.settings.serverUrl, currentBoot.connectionRevision),
-          );
-          historyVersion.current += 1;
+        const result = await api.deleteRemote(id, identity);
+        if (isCurrent(identity, sequence) && !result.stale && sameIdentity(identity, result.identity)) {
+          applyHistory(result, identity);
           showToast(t("deletedFromServer"));
         }
       } catch (error) {
+        if (!isCurrent(identity, sequence)) return;
         showToast(t(`errors.${api.errorCode(error)}`));
-        if (api.errorCode(error) === "stale_profile") void refreshHistory(true);
+        void refreshHistory(false);
       }
     },
-    [refreshHistory, showToast, t],
+    [applyHistory, isCurrent, refreshHistory, showToast, t],
   );
 
   const deleteSelected = useCallback(
-    async (ids: string[], connectionRevision: string) => {
-      const intent = { ids: [...ids], revision: connectionRevision };
-      if (!intent.ids.length) return;
-      if (!(await window.confirm(t("bulkDeleteConfirm", { count: intent.ids.length })))) return;
+    async (entries: HistoryEntry[]) => {
+      const first = entries[0];
+      if (!first) return;
+      const { serverUrl, connectionRevision } = first;
+      const identity = { serverUrl, connectionRevision };
+      const ids = entries.map((entry) => entry.id);
+      const sequence = actionSequence.current;
+      if (!isCurrent(identity, sequence) || entries.some((entry) => !sameIdentity(identity, entry))) return;
+      if (!(await window.confirm(t("bulkDeleteConfirm", { count: ids.length }))) || !isCurrent(identity, sequence)) return;
       try {
-        const result = await api.deleteRemoteMany(intent.ids, intent.revision);
-        const currentBoot = bootRef.current;
-        if (currentBoot?.connectionRevision !== intent.revision || result.stale) {
-          showToast(t("errors.stale_connection"));
-          void refreshHistory(true);
-          return;
-        }
-        if (result.history) {
-          setHistory(
-            currentHistory(result.history, currentBoot.settings.serverUrl, currentBoot.connectionRevision),
-          );
-          historyVersion.current += 1;
-        }
+        const result = await api.deleteRemoteMany(ids, identity);
+        if (!isCurrent(identity, sequence) || result.stale || !sameIdentity(identity, result.identity)) return;
+        applyHistory(result, identity);
         const counts = {
           deleted: result.outcomes.filter((outcome) => outcome.status === "deleted").length,
           alreadyAbsent: result.outcomes.filter((outcome) => outcome.status === "alreadyAbsent")
@@ -539,51 +598,46 @@ export default function App() {
         showToast(t("bulkDeleteSummary", counts));
         void refreshHistory(false);
       } catch (error) {
+        if (!isCurrent(identity, sequence)) return;
         showToast(t(`errors.${api.errorCode(error)}`));
-        if (api.errorCode(error) === "stale_profile") void refreshHistory(true);
+        void refreshHistory(false);
       }
     },
-    [refreshHistory, showToast, t],
+    [applyHistory, isCurrent, refreshHistory, showToast, t],
   );
 
   const chooseZip = useCallback(
     async (name: string) => {
-      if (!archivePrompt) return;
+      if (!archivePrompt || !isCurrent(archivePrompt.identity)) return;
+      const sequence = actionSequence.current;
       setArchiveBusy(true);
       try {
         const archive = await api.prepareArchive(
           archivePrompt.items.map((item) => item.path),
           name,
         );
-        if (bootRef.current?.connectionRevision !== archivePrompt.connectionRevision) {
+        if (!isCurrent(archivePrompt.identity, sequence)) {
           void api.discardTemp(archive.path);
-          showToast(t("errors.stale_connection"));
-          setArchivePrompt(null);
           return;
         }
-        enqueue([{ path: archive.path, name: archive.name, temporary: true }], archivePrompt.options);
+        enqueue([{ path: archive.path, name: archive.name, temporary: true }], archivePrompt.options, archivePrompt.identity);
         setPassword("");
         setArchivePrompt(null);
       } catch (error) {
-        showToast(t(`errors.${api.errorCode(error)}`));
+        if (isCurrent(archivePrompt.identity, sequence)) showToast(t(`errors.${api.errorCode(error)}`));
       } finally {
-        setArchiveBusy(false);
+        if (isCurrent(archivePrompt.identity, sequence)) setArchiveBusy(false);
       }
     },
-    [archivePrompt, enqueue, showToast, t],
+    [archivePrompt, enqueue, isCurrent, showToast, t],
   );
 
   const chooseSeparate = useCallback(() => {
-    if (!archivePrompt) return;
-    if (bootRef.current?.connectionRevision !== archivePrompt.connectionRevision) {
-      showToast(t("errors.stale_connection"));
-      setArchivePrompt(null);
-      return;
-    }
-    enqueue(archivePrompt.items, archivePrompt.options);
+    if (!archivePrompt || !isCurrent(archivePrompt.identity)) return;
+    enqueue(archivePrompt.items, archivePrompt.options, archivePrompt.identity);
     setPassword("");
     setArchivePrompt(null);
-  }, [archivePrompt, enqueue, showToast, t]);
+  }, [archivePrompt, enqueue, isCurrent]);
 
   const cancelArchive = useCallback(() => {
     if (!archiveBusy) setArchivePrompt(null);
@@ -637,64 +691,67 @@ export default function App() {
   }, [boot, checkForUpdates]);
 
   const commitConnection = useCallback(
-    async (next: Settings, newKey: string, autostart: boolean) => {
-      const currentBoot = bootRef.current;
-      const expectedRevision = currentBoot?.connectionRevision ?? null;
+    async (next: Settings, newKey: string, autostart: boolean | undefined) => {
+      if (transition.current || awaitingBootstrap.current) throw { code: "connection_uncertain" };
+      const expected = connectionIdentity(bootRef.current);
       if (
-        expectedRevision !== null &&
-        !sameServerUrl(next.serverUrl, currentBoot?.settings.serverUrl ?? "") &&
+        expected &&
+        !sameServerUrl(next.serverUrl, expected.serverUrl) &&
         !newKey.trim()
       ) {
         throw { code: "key_required" };
       }
-      const save = async (allowFileFallback: boolean) =>
-        api.saveConnection(next, newKey.trim(), allowFileFallback, expectedRevision);
-      let result;
+      const pending = holdActions();
+      transition.current = pending.done;
+      setTransitioning(true);
+      loadSequence.current += 1;
+      actionSequence.current += 1;
+      syncInFlight.current = null;
+      syncQueued.current = false;
+      setSyncing(false);
+      setArchiveBusy(false);
+      window.clearTimeout(toastTimer.current);
+      setToast(null);
+
+      const save = (allowFileFallback: boolean) =>
+        api.saveConnection(next, newKey.trim(), allowFileFallback, expected);
       try {
-        result = await save(false);
-      } catch (error) {
-        if (api.errorCode(error) === "keyring_unavailable") {
-          if (
-            !(await window.confirm(
-              `${t("keyringFallbackTitle")}\n\n${t("keyringFallbackBody")}`,
-            ))
-          ) {
-            void load();
+        let result;
+        try {
+          result = await save(false);
+        } catch (error) {
+          if (api.errorCode(error) !== "keyring_unavailable" ||
+              !(await window.confirm(`${t("keyringFallbackTitle")}\n\n${t("keyringFallbackBody")}`))) {
             throw error;
           }
-          try {
-            result = await save(true);
-          } catch (retryError) {
-            void load();
-            throw retryError;
-          }
-        } else {
-          // The response may have been lost after a successful commit. Reload
-          // the public state instead of sending the key again automatically.
-          void load();
-          throw error;
+          result = await save(true);
         }
+        applyView(result.view);
+        setSettingsOpen(false);
+      } catch (error) {
+        // An IPC error can follow a committed write. Resolve the public state
+        // before allowing retries. Do not resend the draft automatically.
+        const loaded = await load();
+        if (loaded && !sameIdentity(connectionIdentity(loaded), expected)) setSettingsOpen(false);
+        throw error;
+      } finally {
+        transition.current = null;
+        setTransitioning(false);
+        pending.release();
       }
 
-      loadSequence.current += 1;
-      applyView(result.view);
-      if (result.connectionChanged) {
-        cancelAll();
-        setArchivePrompt(null);
-      }
-      setWizard(false);
-      setSettingsOpen(false);
-
-      if (api.isDesktop) {
+      const committed = actionIdentity();
+      const sequence = actionSequence.current;
+      if (api.isDesktop && autostart !== undefined) {
         try {
           if (autostart) await enableAutostart();
           else await disableAutostart();
         } catch {
-          showToast(t("connectionSavedAutostartFailed"));
+          if (committed && isCurrent(committed, sequence)) showToast(t("connectionSavedAutostartFailed"));
         }
       }
     },
-    [applyView, cancelAll, load, showToast, t],
+    [actionIdentity, applyView, isCurrent, load, showToast, t],
   );
 
   if (fatal) {
@@ -719,23 +776,38 @@ export default function App() {
     );
   }
 
+  if (boot.connectionBlocked) {
+    return (
+      <main className="center">
+        <div className="wizard">
+          <h1>{t("appName")}</h1>
+          <p className="muted">{t("errors.connection_blocked")}</p>
+          <button className="primary" onClick={() => void load()}>{t("retry")}</button>
+        </div>
+      </main>
+    );
+  }
+
   if (wizard) {
     return (
       <Wizard
         initialLanguage={language}
         initialSettings={boot.settings}
         migration={Boolean(boot.settings.serverUrl) || boot.connectionSuspended}
+        onRetry={boot.connectionSuspended ? () => void load() : undefined}
         onCommit={commitConnection}
       />
     );
   }
 
   const openServer = async () => {
-    if (!boot) return;
+    const identity = actionIdentity();
+    if (!identity) return;
+    const sequence = actionSequence.current;
     try {
-      await api.openPortal(boot.settings.serverUrl);
+      await api.openPortal(identity.serverUrl);
     } catch (error) {
-      showToast(t(`errors.${api.errorCode(error)}`));
+      if (isCurrent(identity, sequence)) showToast(t(`errors.${api.errorCode(error)}`));
     }
   };
 
@@ -760,10 +832,10 @@ export default function App() {
           </div>
         </div>
         <div className="topbar-actions">
-          <button className="link" onClick={() => void openServer()}>
+          <button className="link" disabled={transitioning} onClick={() => void openServer()}>
             {t("openPortal")}
           </button>
-          <button className="link" onClick={() => setSettingsOpen(true)}>
+          <button className="link" disabled={transitioning} onClick={() => setSettingsOpen(true)}>
             {t("settings")}
           </button>
         </div>
@@ -825,11 +897,11 @@ export default function App() {
             }
           />
           <div className="actions">
-            <button className="primary" onClick={() => void pickFiles()}>
+            <button className="primary" disabled={transitioning} onClick={() => void pickFiles()}>
               {t("chooseFiles")}
             </button>
-            <button onClick={() => void pickFolder()}>{t("chooseFolder")}</button>
-            <button className="link" onClick={() => void pasteFromClipboard()}>
+            <button disabled={transitioning} onClick={() => void pickFolder()}>{t("chooseFolder")}</button>
+            <button className="link" disabled={transitioning} onClick={() => void pasteFromClipboard()}>
               {t("pasteImage")}
             </button>
           </div>
@@ -841,6 +913,7 @@ export default function App() {
             t={t}
             onCancelAll={cancelAll}
             onClearFinished={clearFinished}
+            transitioning={transitioning}
           />
         </div>
       </div>
@@ -849,16 +922,15 @@ export default function App() {
         key={boot.connectionRevision ?? "no-connection"}
         entries={history}
         t={t}
-        onCopy={(entry) => void copyLink(entry.url)}
+        onCopy={(entry) => void copyLink(entry)}
         onDelete={(entry) => void deleteRemote(entry)}
-        onBulkDelete={(ids, connectionRevision) =>
-          void deleteSelected(ids, connectionRevision)
-        }
+        onBulkDelete={(entries) => void deleteSelected(entries)}
         onRefresh={() => void refreshHistory(true)}
         syncing={syncing}
         logsAvailable={logsAvailable}
         syncWarning={syncWarning}
-        connectionRevision={boot.connectionRevision}
+        deleteEnabled={historyDurable && !transitioning}
+        transitioning={transitioning}
       />
 
       <footer className="footer">

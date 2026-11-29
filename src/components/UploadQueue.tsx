@@ -1,4 +1,4 @@
-import type { HistoryEntry, UploadOptions } from "../types";
+import type { ConnectionIdentity, HistoryEntry, UploadOptions } from "../types";
 
 export type QueueStatus = "queued" | "uploading" | "done" | "failed" | "cancelled" | "stale";
 
@@ -9,7 +9,7 @@ export interface QueueItem {
   isFolder: boolean;
   temporary: boolean;
   status: QueueStatus;
-  connectionRevision: string;
+  identity: ConnectionIdentity;
   options: UploadOptions;
   sent: number;
   total?: number;
@@ -23,11 +23,12 @@ interface Props {
   t: (key: string, values?: Record<string, string | number>) => string;
   onCancelAll: () => void;
   onClearFinished: () => void;
+  transitioning: boolean;
 }
 
 const active = (item: QueueItem) => item.status === "queued" || item.status === "uploading";
 
-export default function UploadQueue({ items, t, onCancelAll, onClearFinished }: Props) {
+export default function UploadQueue({ items, t, onCancelAll, onClearFinished, transitioning }: Props) {
   const hasActive = items.some(active);
   const hasFinished = items.some((item) => !active(item));
 
@@ -37,12 +38,12 @@ export default function UploadQueue({ items, t, onCancelAll, onClearFinished }: 
         <h2>{t("queueTitle")}</h2>
         <div className="row tight">
           {hasActive && (
-            <button className="link small danger" onClick={onCancelAll}>
+            <button className="link small danger" disabled={transitioning} onClick={onCancelAll}>
               {t("cancelAll")}
             </button>
           )}
           {hasFinished && (
-            <button className="link small" onClick={onClearFinished}>
+            <button className="link small" disabled={transitioning} onClick={onClearFinished}>
               {t("clearFinished")}
             </button>
           )}

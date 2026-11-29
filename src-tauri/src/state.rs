@@ -1,16 +1,25 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::credentials::{CredentialStore, KeySource, StoredCredential, SystemCredentialStore};
+use crate::atomic_file::{sync_parent, PreparedFile};
+use crate::credentials::{
+    CredentialStore, KeySource, StoredCredential, SystemCredentialStore, SLOT_COUNT,
+};
 use crate::error::CommandError;
+use crate::gokapi;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg(test)]
+#[path = "state_tests.rs"]
+pub(crate) mod tests;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub server_url: String,
@@ -39,6 +48,13 @@ impl Default for Settings {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ConnectionIdentity {
+    pub server_url: String,
+    pub connection_revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
     pub id: String,
     pub name: String,
@@ -50,438 +66,579 @@ pub struct HistoryEntry {
     pub last_download: Option<String>,
     #[serde(default)]
     pub expires_at: Option<String>,
-    #[serde(default)]
-    pub server_url: Option<String>,
-    #[serde(default)]
-    pub connection_revision: Option<String>,
+    #[serde(flatten)]
+    pub identity: ConnectionIdentity,
 }
 
-#[derive(Debug, Clone)]
 pub struct ConnectionSnapshot {
-    pub settings: Settings,
-    pub server_url: String,
-    pub connection_revision: String,
-    pub source: KeySource,
-    pub slot: u8,
+    pub identity: ConnectionIdentity,
     pub api_key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ConnectionManifest {
-    pub format_version: u32,
-    pub settings: Settings,
-    pub server_url: String,
-    pub connection_revision: String,
-    pub credential_source: KeySource,
-    pub credential_slot: u8,
+struct ConnectionManifest {
+    format_version: u32,
+    settings: Settings,
+    #[serde(flatten)]
+    identity: ConnectionIdentity,
+    credential_source: KeySource,
+    credential_slot: u8,
 }
 
 impl ConnectionManifest {
-    pub fn from_snapshot(snapshot: &ConnectionSnapshot) -> Self {
-        Self {
-            format_version: 2,
-            settings: snapshot.settings.clone(),
-            server_url: snapshot.server_url.clone(),
-            connection_revision: snapshot.connection_revision.clone(),
-            credential_source: snapshot.source,
-            credential_slot: snapshot.slot,
-        }
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        if self.format_version != 2 {
-            return Err(format!(
-                "unsupported format version {}",
-                self.format_version
-            ));
-        }
-        if self.credential_slot >= 2 {
-            return Err(format!("invalid credential slot {}", self.credential_slot));
-        }
-        if self.connection_revision.trim().is_empty() {
-            return Err("empty connection revision".to_string());
-        }
-        Ok(())
+    fn valid(&self) -> bool {
+        self.format_version == 2
+            && self.credential_slot < SLOT_COUNT
+            && uuid::Uuid::parse_str(&self.identity.connection_revision).is_ok()
+            && self.settings.server_url == self.identity.server_url
+            && gokapi::normalize_server(&self.identity.server_url)
+                .is_ok_and(|url| url.as_str() == self.identity.server_url)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryFile {
     format_version: u32,
-    server_url: String,
-    connection_revision: String,
+    #[serde(flatten)]
+    identity: ConnectionIdentity,
     entries: Vec<HistoryEntry>,
 }
 
-#[derive(Debug, Clone)]
-struct HistoryCache {
-    server_url: String,
-    connection_revision: String,
-    entries: Vec<HistoryEntry>,
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionView {
+    pub settings: Settings,
+    pub key_present: bool,
+    pub key_source: Option<&'static str>,
+    pub history: Vec<HistoryEntry>,
+    pub connection_revision: Option<String>,
+    pub connection_suspended: bool,
+    pub connection_blocked: bool,
+    pub history_durable: bool,
+    pub history_revision: u64,
+}
+
+pub struct HistorySnapshot {
+    pub entries: Vec<HistoryEntry>,
+    pub durable: bool,
+    pub revision: u64,
+}
+
+enum ManifestState {
+    Missing,
+    Known(Box<ConnectionManifest>),
+    Blocked,
+}
+
+struct Recovery {
+    previous: Option<ConnectionManifest>,
+    candidate: ConnectionManifest,
+}
+
+struct ActiveState {
+    manifest: ManifestState,
+    snapshot: Option<Arc<ConnectionSnapshot>>,
+    history: Vec<HistoryEntry>,
+    history_revision: u64,
+    history_durable: bool,
+    recovery: Option<Recovery>,
+}
+
+impl ActiveState {
+    fn current(&self, identity: &ConnectionIdentity) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| &snapshot.identity == identity)
+    }
 }
 
 pub struct AppState {
     pub data_dir: PathBuf,
     credential_store: Arc<dyn CredentialStore>,
-    connection: Mutex<Option<ConnectionSnapshot>>,
-    pending_settings: Mutex<Settings>,
-    history: Mutex<HistoryCache>,
+    legacy_settings: Settings,
+    active: Mutex<ActiveState>,
+    writers: Mutex<()>,
     pub jobs: Mutex<HashMap<String, CancellationToken>>,
     pub quitting: AtomicBool,
-    pub connection_lock: tokio::sync::Mutex<()>,
-    history_revision: AtomicU64,
-    connection_suspended: AtomicBool,
     temporary_paths: Mutex<HashSet<PathBuf>>,
 }
 
 const MAX_HISTORY: usize = 100;
-const HISTORY_FORMAT_VERSION: u32 = 2;
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> io::Result<Option<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
-    match serde_json::from_str(&text) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) => Err(format!(
-            "could not parse {} as JSON: {error}",
-            path.display()
-        )),
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+fn read_manifest(path: &Path) -> ManifestState {
+    match read_json::<ConnectionManifest>(path) {
+        Ok(None) => ManifestState::Missing,
+        Ok(Some(manifest)) if manifest.valid() => ManifestState::Known(Box::new(manifest)),
+        // Preserve any file whose format or slot ownership cannot be determined.
+        _ => ManifestState::Blocked,
     }
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let serialized = serde_json::to_vec_pretty(value)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+fn load_snapshot(
+    store: &dyn CredentialStore,
+    manifest: &ConnectionManifest,
+) -> Option<Arc<ConnectionSnapshot>> {
+    let record = store
+        .load(manifest.credential_source, manifest.credential_slot)
+        .ok()?;
+    if record.server_url != manifest.identity.server_url
+        || record.connection_revision != manifest.identity.connection_revision
+        || record.api_key.trim().is_empty()
     {
-        use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temporary)?;
-        file.write_all(&serialized)?;
-        file.sync_all()?;
+        return None;
     }
-    #[cfg(unix)]
+    Some(Arc::new(ConnectionSnapshot {
+        identity: manifest.identity.clone(),
+        api_key: record.api_key,
+    }))
+}
+
+fn load_history(path: &Path, snapshot: Option<&ConnectionSnapshot>) -> Option<Vec<HistoryEntry>> {
+    let identity = &snapshot?.identity;
+    let file = read_json::<HistoryFile>(path).ok()??;
+    if file.format_version != 2 || &file.identity != identity {
+        return None;
+    }
+    let mut ids = HashSet::new();
+    if file
+        .entries
+        .iter()
+        .any(|entry| &entry.identity != identity || entry.id.is_empty() || !ids.insert(&entry.id))
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
+        return None;
     }
-    fs::rename(&temporary, path)?;
-    #[cfg(unix)]
-    {
-        if let Some(parent) = path.parent() {
-            if let Ok(directory) = fs::File::open(parent) {
-                let _ = directory.sync_all();
-            }
-        }
-    }
-    Ok(())
-}
-
-fn legacy_settings_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("settings.json")
-}
-
-fn connection_manifest_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("connection-v2.json")
-}
-
-fn history_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("history-v2.json")
-}
-
-fn empty_history(server_url: &str, connection_revision: &str) -> HistoryCache {
-    HistoryCache {
-        server_url: server_url.to_string(),
-        connection_revision: connection_revision.to_string(),
-        entries: Vec::new(),
-    }
+    Some(file.entries)
 }
 
 impl AppState {
     pub fn new(data_dir: PathBuf) -> Self {
-        let store = Arc::new(SystemCredentialStore::new(data_dir.clone()));
-        Self::new_with_store(data_dir, store)
+        Self::new_with_store(
+            data_dir.clone(),
+            Arc::new(SystemCredentialStore::new(data_dir)),
+        )
     }
 
-    pub fn new_with_store(data_dir: PathBuf, store: Arc<dyn CredentialStore>) -> Self {
-        let _ = fs::create_dir_all(&data_dir);
-        let legacy_settings: Settings = read_json(&legacy_settings_path(&data_dir))
-            .unwrap_or(None)
+    pub(crate) fn new_with_store(
+        data_dir: PathBuf,
+        credential_store: Arc<dyn CredentialStore>,
+    ) -> Self {
+        let legacy_settings = read_json(&data_dir.join("settings.json"))
+            .ok()
+            .flatten()
             .unwrap_or_default();
-        let mut pending_settings = legacy_settings;
-        let mut active = None;
-        let mut suspended = false;
-
-        if let Ok(Some(manifest)) =
-            read_json::<ConnectionManifest>(&connection_manifest_path(&data_dir))
-        {
-            match manifest.validate() {
-                Ok(()) => {
-                    pending_settings = manifest.settings.clone();
-                    match store.load(manifest.credential_source, manifest.credential_slot) {
-                        Ok(record)
-                            if record.server_url == manifest.server_url
-                                && record.connection_revision == manifest.connection_revision =>
-                        {
-                            active = Some(ConnectionSnapshot {
-                                settings: manifest.settings,
-                                server_url: manifest.server_url,
-                                connection_revision: manifest.connection_revision,
-                                source: manifest.credential_source,
-                                slot: manifest.credential_slot,
-                                api_key: record.api_key,
-                            });
-                        }
-                        Ok(_) | Err(_) => suspended = true,
-                    }
-                }
-                Err(_) => suspended = true,
+        let manifest_path = data_dir.join("connection-v2.json");
+        let manifest = read_manifest(&manifest_path);
+        let snapshot = match &manifest {
+            ManifestState::Known(manifest) if sync_parent(&manifest_path).is_ok() => {
+                load_snapshot(credential_store.as_ref(), manifest)
             }
-        } else if read_json::<ConnectionManifest>(&connection_manifest_path(&data_dir)).is_err() {
-            // A malformed or future manifest is never rewritten as a first run.
-            suspended = true;
-        }
-
-        let history = active
-            .as_ref()
-            .and_then(|_snapshot| {
-                read_json::<HistoryFile>(&history_path(&data_dir))
-                    .ok()
-                    .flatten()
-            })
-            .filter(|file| {
-                file.format_version == HISTORY_FORMAT_VERSION
-                    && file.server_url == active.as_ref().unwrap().server_url
-                    && file.connection_revision == active.as_ref().unwrap().connection_revision
-            })
-            .map(|mut file| {
-                let active_snapshot = active.as_ref().unwrap();
-                file.entries.retain(|entry| {
-                    entry.server_url.as_deref() == Some(&active_snapshot.server_url)
-                        && entry.connection_revision.as_deref()
-                            == Some(&active_snapshot.connection_revision)
-                });
-                HistoryCache {
-                    server_url: file.server_url,
-                    connection_revision: file.connection_revision,
-                    entries: file.entries,
-                }
-            })
-            .unwrap_or_else(|| {
-                empty_history(
-                    active
-                        .as_ref()
-                        .map(|snapshot| snapshot.server_url.as_str())
-                        .unwrap_or(""),
-                    active
-                        .as_ref()
-                        .map(|snapshot| snapshot.connection_revision.as_str())
-                        .unwrap_or("none"),
-                )
-            });
-
+            _ => None,
+        };
+        let history = load_history(&data_dir.join("history-v2.json"), snapshot.as_deref());
         Self {
             data_dir,
-            credential_store: store,
-            connection: Mutex::new(active),
-            pending_settings: Mutex::new(pending_settings),
-            history: Mutex::new(history),
+            credential_store,
+            legacy_settings,
+            active: Mutex::new(ActiveState {
+                manifest,
+                snapshot,
+                history_durable: history.is_some(),
+                history: history.unwrap_or_default(),
+                history_revision: 0,
+                recovery: None,
+            }),
+            writers: Mutex::new(()),
             jobs: Mutex::new(HashMap::new()),
             quitting: AtomicBool::new(false),
-            connection_lock: tokio::sync::Mutex::new(()),
-            history_revision: AtomicU64::new(0),
-            connection_suspended: AtomicBool::new(suspended),
             temporary_paths: Mutex::new(HashSet::new()),
         }
     }
 
-    pub fn settings_view(&self) -> Settings {
-        self.connection
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|snapshot| snapshot.settings.clone())
-            .unwrap_or_else(|| self.pending_settings.lock().unwrap().clone())
+    fn manifest_path(&self) -> PathBuf {
+        self.data_dir.join("connection-v2.json")
     }
 
-    pub fn active_snapshot(&self) -> Option<ConnectionSnapshot> {
-        self.connection.lock().unwrap().clone()
+    fn history_path(&self) -> PathBuf {
+        self.data_dir.join("history-v2.json")
     }
 
-    pub fn connection_revision(&self) -> Option<String> {
-        self.active_snapshot()
-            .map(|snapshot| snapshot.connection_revision)
-    }
-
-    pub fn connection_suspended(&self) -> bool {
-        self.connection_suspended.load(Ordering::SeqCst)
-    }
-
-    pub fn admit_connection(
-        &self,
-        expected_revision: &str,
-    ) -> Result<ConnectionSnapshot, CommandError> {
-        let snapshot = self.active_snapshot();
-        match snapshot {
-            Some(snapshot) if snapshot.connection_revision == expected_revision => Ok(snapshot),
-            Some(_) => Err(CommandError::new("stale_connection")),
-            None => Err(CommandError::new("unauthorized")),
+    fn view_locked(&self, state: &ActiveState) -> ConnectionView {
+        let manifest = match &state.manifest {
+            ManifestState::Known(manifest) => Some(manifest.as_ref()),
+            _ => None,
+        };
+        let key_present = state.snapshot.is_some();
+        ConnectionView {
+            settings: manifest.map_or_else(
+                || self.legacy_settings.clone(),
+                |manifest| manifest.settings.clone(),
+            ),
+            key_present,
+            key_source: manifest
+                .filter(|_| key_present)
+                .map(|manifest| manifest.credential_source.as_str()),
+            history: state.history.clone(),
+            connection_revision: state
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.identity.connection_revision.clone()),
+            connection_suspended: !key_present
+                && (!matches!(state.manifest, ManifestState::Missing) || state.recovery.is_some()),
+            connection_blocked: matches!(state.manifest, ManifestState::Blocked)
+                || state.recovery.is_some(),
+            history_durable: state.history_durable,
+            history_revision: state.history_revision,
         }
     }
 
-    pub fn is_connection_current(&self, expected_revision: &str) -> bool {
-        self.connection_revision()
-            .is_some_and(|revision| revision == expected_revision)
+    pub fn view(&self) -> ConnectionView {
+        self.view_locked(&self.active.lock().unwrap())
     }
 
-    pub fn save_credential(
+    pub fn bootstrap(&self) -> (ConnectionView, bool) {
+        let view = self.view();
+        if view.connection_suspended {
+            let recovered = self.retry_connection();
+            let retry_cleanup = recovered.key_present;
+            return (recovered, retry_cleanup);
+        }
+        (view, false)
+    }
+
+    fn retry_connection(&self) -> ConnectionView {
+        let _writer = self.writers.lock().unwrap();
+        let disk = read_manifest(&self.manifest_path());
+        let can_load = {
+            let state = self.active.lock().unwrap();
+            if state.snapshot.is_some() {
+                return self.view_locked(&state);
+            }
+            state.recovery.as_ref().is_none_or(|recovery| match &disk {
+                ManifestState::Missing => recovery.previous.is_none(),
+                ManifestState::Known(manifest) => {
+                    **manifest == recovery.candidate || recovery.previous.as_ref() == Some(manifest)
+                }
+                ManifestState::Blocked => false,
+            })
+        };
+        if !can_load || sync_parent(&self.manifest_path()).is_err() {
+            return self.view();
+        }
+        let snapshot = match &disk {
+            ManifestState::Known(manifest) => {
+                load_snapshot(self.credential_store.as_ref(), manifest)
+            }
+            _ => None,
+        };
+        let history = load_history(&self.history_path(), snapshot.as_deref());
+        let mut state = self.active.lock().unwrap();
+        if state.recovery.is_some() && snapshot.is_none() && !matches!(disk, ManifestState::Missing)
+        {
+            return self.view_locked(&state);
+        }
+        state.recovery = None;
+        state.manifest = disk;
+        state.snapshot = snapshot;
+        state.history_durable = history.is_some();
+        state.history = history.unwrap_or_default();
+        state.history_revision += 1;
+        self.view_locked(&state)
+    }
+
+    pub fn save_connection(
         &self,
-        source: KeySource,
+        settings: Settings,
+        key: &str,
+        allow_fallback: bool,
+        expected: Option<&ConnectionIdentity>,
+    ) -> Result<(ConnectionView, bool), CommandError> {
+        self.save_with(
+            settings,
+            key,
+            allow_fallback,
+            expected,
+            PreparedFile::replace,
+        )
+    }
+
+    fn save_with(
+        &self,
+        settings: Settings,
+        key: &str,
+        allow_fallback: bool,
+        expected: Option<&ConnectionIdentity>,
+        replace: impl FnOnce(PreparedFile) -> io::Result<()>,
+    ) -> Result<(ConnectionView, bool), CommandError> {
+        let _writer = self.writers.lock().unwrap();
+        let (previous, active) = {
+            let state = self.active.lock().unwrap();
+            if state.recovery.is_some() || matches!(state.manifest, ManifestState::Blocked) {
+                return Err(CommandError::new("connection_blocked"));
+            }
+            if state.snapshot.as_ref().map(|s| &s.identity) != expected {
+                return Err(CommandError::new("stale_connection"));
+            }
+            let previous = match &state.manifest {
+                ManifestState::Known(manifest) => Some(manifest.as_ref().clone()),
+                _ => None,
+            };
+            (previous, state.snapshot.clone())
+        };
+        let changed = active
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.identity.server_url != settings.server_url)
+            || !key.is_empty();
+        if changed && key.is_empty() {
+            return Err(CommandError::new("key_required"));
+        }
+        let (candidate, snapshot) = if changed {
+            let identity = ConnectionIdentity {
+                server_url: settings.server_url.clone(),
+                connection_revision: uuid::Uuid::new_v4().to_string(),
+            };
+            let slot = previous
+                .as_ref()
+                .map_or(0, |manifest| 1 - manifest.credential_slot);
+            let record = StoredCredential {
+                server_url: identity.server_url.clone(),
+                connection_revision: identity.connection_revision.clone(),
+                api_key: key.to_string(),
+            };
+            let credential_source = self.stage_credential(slot, &record, allow_fallback)?;
+            let candidate = ConnectionManifest {
+                format_version: 2,
+                settings,
+                identity: identity.clone(),
+                credential_source,
+                credential_slot: slot,
+            };
+            (
+                candidate,
+                Arc::new(ConnectionSnapshot {
+                    identity,
+                    api_key: record.api_key,
+                }),
+            )
+        } else {
+            let mut candidate = previous.as_ref().unwrap().clone();
+            candidate.settings = settings;
+            (candidate, active.unwrap())
+        };
+
+        let path = self.manifest_path();
+        let prepared = PreparedFile::json(&path, &candidate)
+            .map_err(|error| CommandError::io(error.to_string()))?;
+        let mut state = self.active.lock().unwrap();
+        if let Err(error) = replace(prepared) {
+            let disk = read_manifest(&path);
+            let previous_intact = match &disk {
+                ManifestState::Missing => previous.is_none(),
+                ManifestState::Known(manifest) => previous.as_ref() == Some(manifest),
+                ManifestState::Blocked => false,
+            };
+            if previous_intact {
+                return Err(CommandError::io(error.to_string()));
+            }
+            state.recovery = Some(Recovery {
+                previous,
+                candidate,
+            });
+            state.snapshot = None;
+            state.history.clear();
+            state.history_durable = false;
+            state.history_revision += 1;
+            return Err(CommandError::new("connection_uncertain"));
+        }
+        state.manifest = ManifestState::Known(Box::new(candidate));
+        state.snapshot = Some(snapshot);
+        if changed {
+            state.history.clear();
+            state.history_revision += 1;
+            self.persist_history(&mut state);
+        }
+        Ok((self.view_locked(&state), changed))
+    }
+
+    fn stage_credential(
+        &self,
         slot: u8,
         record: &StoredCredential,
-    ) -> Result<(), String> {
-        self.credential_store.save(source, slot, record)
-    }
-
-    pub fn read_credential(&self, source: KeySource, slot: u8) -> Result<StoredCredential, String> {
-        self.credential_store.load(source, slot)
-    }
-
-    pub fn write_connection_manifest(&self, manifest: &ConnectionManifest) -> std::io::Result<()> {
-        manifest
-            .validate()
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        write_json(&connection_manifest_path(&self.data_dir), manifest)
-    }
-
-    /// Publishes a committed connection. A rotation clears and persists an
-    /// empty cache for the new identity; preferences preserve the cache.
-    pub fn publish_connection(&self, snapshot: ConnectionSnapshot, connection_changed: bool) {
-        let identity = (
-            snapshot.server_url.clone(),
-            snapshot.connection_revision.clone(),
-        );
-        {
-            let mut connection = self.connection.lock().unwrap();
-            *connection = Some(snapshot);
+        allow_fallback: bool,
+    ) -> Result<KeySource, CommandError> {
+        let try_source = |source| -> Result<(), String> {
+            self.credential_store.save(source, slot, record)?;
+            if self.credential_store.load(source, slot)? != *record {
+                return Err("credential record verification failed".into());
+            }
+            Ok(())
+        };
+        if allow_fallback {
+            // This retry has explicit consent after a keyring failure.
+            try_source(KeySource::File).map_err(CommandError::io)?;
+            return Ok(KeySource::File);
         }
-        self.connection_suspended.store(false, Ordering::SeqCst);
-        if connection_changed {
-            let mut history = self.history.lock().unwrap();
-            *history = empty_history(&identity.0, &identity.1);
-            self.history_revision.fetch_add(1, Ordering::SeqCst);
-            self.persist_history_locked(&history);
+        try_source(KeySource::Keyring)
+            .map_err(|error| CommandError::with_detail("keyring_unavailable", error))?;
+        Ok(KeySource::Keyring)
+    }
+
+    fn cleanup_slots(&self, manifest: &ConnectionManifest) {
+        for source in [KeySource::File, KeySource::Keyring] {
+            for slot in 0..SLOT_COUNT {
+                if (source, slot) == (manifest.credential_source, manifest.credential_slot) {
+                    continue;
+                }
+                if self.credential_store.remove(source, slot).is_err() {
+                    eprintln!("could not remove inactive {} credential slot {slot}; will retry on the next save or recovery", source.as_str());
+                }
+            }
         }
     }
 
-    pub fn snapshot_history(&self) -> Vec<HistoryEntry> {
-        self.history.lock().unwrap().entries.clone()
-    }
-
-    pub fn history_revision(&self) -> u64 {
-        self.history_revision.load(Ordering::SeqCst)
-    }
-
-    pub fn contains_current_entries(&self, ids: &[String], revision: &str) -> bool {
-        if !self.is_connection_current(revision) {
-            return false;
+    pub fn cleanup_current(&self) {
+        let _writer = self.writers.lock().unwrap();
+        let state = self.active.lock().unwrap();
+        let ManifestState::Known(manifest) = &state.manifest else {
+            return;
+        };
+        if state.snapshot.is_none() {
+            return;
         }
-        let history = self.history.lock().unwrap();
-        ids.iter().all(|id| {
-            history.entries.iter().any(|entry| {
-                entry.id == *id
-                    && entry.connection_revision.as_deref() == Some(revision)
-                    && history.connection_revision == revision
-            })
-        })
+        let manifest = manifest.as_ref().clone();
+        drop(state);
+        if sync_parent(&self.manifest_path()).is_ok() {
+            self.cleanup_slots(&manifest);
+        }
     }
 
-    pub fn add_history_if_current(&self, mut entry: HistoryEntry, revision: &str) -> bool {
-        if !self.is_connection_current(revision) {
-            return false;
-        }
-        let mut history = self.history.lock().unwrap();
-        if history.connection_revision != revision
-            || entry.server_url.as_deref() != Some(&history.server_url)
-        {
-            return false;
-        }
-        entry.connection_revision = Some(revision.to_string());
-        self.history_revision.fetch_add(1, Ordering::SeqCst);
-        history.entries.retain(|existing| existing.id != entry.id);
-        history.entries.insert(0, entry);
-        history.entries.truncate(MAX_HISTORY);
-        self.persist_history_locked(&history);
-        true
-    }
-
-    pub fn replace_history_if_current(
+    /// Atomically admits the complete connection and, for deletes, verifies
+    /// that every ID belongs to the durable cache of that same connection.
+    pub fn admit(
         &self,
+        expected: &ConnectionIdentity,
+        delete_ids: Option<&[String]>,
+    ) -> Result<(Arc<ConnectionSnapshot>, u64), CommandError> {
+        let state = self.active.lock().unwrap();
+        let snapshot = state
+            .snapshot
+            .as_ref()
+            .ok_or_else(|| CommandError::new("unauthorized"))?;
+        if &snapshot.identity != expected {
+            return Err(CommandError::new("stale_connection"));
+        }
+        if let Some(ids) = delete_ids {
+            if !state.history_durable {
+                return Err(CommandError::new("history_unavailable"));
+            }
+            if !ids
+                .iter()
+                .all(|id| state.history.iter().any(|entry| &entry.id == id))
+            {
+                return Err(CommandError::new("stale_profile"));
+            }
+        }
+        Ok((Arc::clone(snapshot), state.history_revision))
+    }
+
+    pub fn is_current(&self, identity: &ConnectionIdentity) -> bool {
+        self.active.lock().unwrap().current(identity)
+    }
+
+    pub fn add_history(&self, entry: HistoryEntry) -> Option<HistorySnapshot> {
+        let mut state = self.active.lock().unwrap();
+        if !state.current(&entry.identity) {
+            return None;
+        }
+        state.history.retain(|row| row.id != entry.id);
+        state.history.insert(0, entry);
+        state.history.truncate(MAX_HISTORY);
+        self.finish_history(&mut state);
+        Some(Self::history_snapshot(&state))
+    }
+
+    pub fn replace_history(
+        &self,
+        identity: &ConnectionIdentity,
+        revision: u64,
         entries: Vec<HistoryEntry>,
-        history_revision: u64,
-        connection_revision: &str,
-    ) -> bool {
-        let active_server = self
-            .connection_revision()
-            .filter(|revision| revision == connection_revision)
-            .and_then(|_| self.active_snapshot().map(|snapshot| snapshot.server_url));
-        let Some(active_server) = active_server else {
-            return false;
-        };
-        let mut history = self.history.lock().unwrap();
-        if history.connection_revision != connection_revision
-            || self.history_revision() != history_revision
+    ) -> Option<HistorySnapshot> {
+        let mut state = self.active.lock().unwrap();
+        if !state.current(identity)
+            || state.history_revision != revision
+            || entries.iter().any(|entry| &entry.identity != identity)
         {
-            return false;
+            return None;
         }
-        let mut marked = entries;
-        for entry in &mut marked {
-            entry.connection_revision = Some(connection_revision.to_string());
-        }
-        *history = HistoryCache {
-            server_url: active_server,
-            connection_revision: connection_revision.to_string(),
-            entries: marked,
-        };
-        self.history_revision.fetch_add(1, Ordering::SeqCst);
-        self.persist_history_locked(&history);
-        true
+        let mut ids = HashSet::new();
+        state.history = entries
+            .into_iter()
+            .filter(|entry| !entry.id.is_empty() && ids.insert(entry.id.clone()))
+            .collect();
+        self.finish_history(&mut state);
+        Some(Self::history_snapshot(&state))
     }
 
-    pub fn remove_history_if_current(
+    pub fn remove_history(
         &self,
+        identity: &ConnectionIdentity,
         ids: &[String],
-        revision: &str,
-    ) -> Option<Vec<HistoryEntry>> {
-        if !self.is_connection_current(revision) {
+    ) -> Option<HistorySnapshot> {
+        let mut state = self.active.lock().unwrap();
+        if !state.current(identity) {
             return None;
         }
-        let mut history = self.history.lock().unwrap();
-        if history.connection_revision != revision {
-            return None;
+        if !ids.is_empty() {
+            state.history.retain(|entry| !ids.contains(&entry.id));
+            self.finish_history(&mut state);
         }
-        self.history_revision.fetch_add(1, Ordering::SeqCst);
-        let cache_revision = history.connection_revision.clone();
-        history.entries.retain(|entry| {
-            !ids.iter().any(|id| {
-                id == &entry.id
-                    && entry.connection_revision.as_deref() == Some(revision)
-                    && cache_revision == revision
-            })
-        });
-        self.persist_history_locked(&history);
-        Some(history.entries.clone())
+        Some(Self::history_snapshot(&state))
+    }
+
+    fn history_snapshot(state: &ActiveState) -> HistorySnapshot {
+        HistorySnapshot {
+            entries: state.history.clone(),
+            durable: state.history_durable,
+            revision: state.history_revision,
+        }
+    }
+
+    fn finish_history(&self, state: &mut ActiveState) {
+        state.history_revision += 1;
+        self.persist_history(state);
+    }
+
+    fn persist_history(&self, state: &mut ActiveState) {
+        let file = HistoryFile {
+            format_version: 2,
+            identity: state.snapshot.as_ref().unwrap().identity.clone(),
+            entries: state.history.clone(),
+        };
+        let path = self.history_path();
+        state.history_durable = PreparedFile::json(&path, &file)
+            .and_then(PreparedFile::replace)
+            .is_ok();
+        if !state.history_durable {
+            // A previous snapshot for the same identity may now be incorrect.
+            // Best effort eviction also prevents reusing that cache on restart.
+            // The result of the remote operation is independent of this error.
+            if fs::remove_file(&path).is_ok() {
+                let _ = sync_parent(&path);
+            }
+            eprintln!("could not persist history; it is unavailable for deletion until refreshed");
+        }
     }
 
     pub fn register_temporary(&self, path: PathBuf) {
@@ -490,202 +647,5 @@ impl AppState {
 
     pub fn take_temporary(&self, path: &Path) -> bool {
         self.temporary_paths.lock().unwrap().remove(path)
-    }
-
-    fn persist_history_locked(&self, history: &HistoryCache) {
-        let file = HistoryFile {
-            format_version: HISTORY_FORMAT_VERSION,
-            server_url: history.server_url.clone(),
-            connection_revision: history.connection_revision.clone(),
-            entries: history.entries.clone(),
-        };
-        if let Err(error) = write_json(&history_path(&self.data_dir), &file) {
-            eprintln!("could not persist history: {error}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::credentials::MemoryCredentialStore;
-
-    fn entry(id: &str, revision: &str) -> HistoryEntry {
-        HistoryEntry {
-            id: id.to_string(),
-            name: format!("{id}.txt"),
-            url: format!("https://files.example.com/d?id={id}"),
-            time: "2026-11-28T10:00:00Z".to_string(),
-            downloads: 0,
-            last_download: None,
-            expires_at: None,
-            server_url: Some("https://files.example.com/".to_string()),
-            connection_revision: Some(revision.to_string()),
-        }
-    }
-
-    fn manifest(
-        revision: &str,
-        source: KeySource,
-        slot: u8,
-    ) -> (ConnectionManifest, StoredCredential) {
-        let settings = Settings {
-            server_url: "https://files.example.com/".to_string(),
-            ..Settings::default()
-        };
-        (
-            ConnectionManifest {
-                format_version: 2,
-                settings: settings.clone(),
-                server_url: settings.server_url.clone(),
-                connection_revision: revision.to_string(),
-                credential_source: source,
-                credential_slot: slot,
-            },
-            StoredCredential {
-                api_key: "test-key".to_string(),
-                server_url: settings.server_url,
-                connection_revision: revision.to_string(),
-            },
-        )
-    }
-
-    #[test]
-    fn migration_never_activates_the_legacy_global_credential() {
-        let directory =
-            std::env::temp_dir().join(format!("gokapi-state-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&directory).unwrap();
-        let legacy = Settings {
-            server_url: "https://files.example.com/".to_string(),
-            days: 9,
-            ..Settings::default()
-        };
-        write_json(&legacy_settings_path(&directory), &legacy).unwrap();
-
-        let state =
-            AppState::new_with_store(directory.clone(), Arc::new(MemoryCredentialStore::new()));
-        assert!(state.active_snapshot().is_none());
-        assert!(!state.connection_suspended());
-        assert_eq!(state.settings_view().days, 9);
-        assert!(state.snapshot_history().is_empty());
-
-        // The migration must remain conservative across repeated starts: the
-        // legacy key association is never inferred and the legacy files stay
-        // untouched until the user confirms a V2 connection.
-        let reopened =
-            AppState::new_with_store(directory.clone(), Arc::new(MemoryCredentialStore::new()));
-        assert!(reopened.active_snapshot().is_none());
-        assert!(!reopened.connection_suspended());
-        assert_eq!(reopened.settings_view().days, 9);
-        assert!(fs::read_to_string(legacy_settings_path(&directory)).is_ok());
-
-        let _ = fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn suspends_when_the_manifest_record_is_missing() {
-        let directory =
-            std::env::temp_dir().join(format!("gokapi-state-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&directory).unwrap();
-        let (manifest, record) = manifest("revision-a", KeySource::File, 1);
-        write_json(&connection_manifest_path(&directory), &manifest).unwrap();
-        let store = MemoryCredentialStore::new();
-        store.save(KeySource::File, 0, &record).unwrap();
-
-        let state = AppState::new_with_store(directory.clone(), Arc::new(store));
-        assert!(state.active_snapshot().is_none());
-        assert!(state.connection_suspended());
-
-        let _ = fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn accepts_only_the_record_and_history_of_the_active_identity() {
-        let directory =
-            std::env::temp_dir().join(format!("gokapi-state-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&directory).unwrap();
-        let (manifest, record) = manifest("revision-a", KeySource::File, 1);
-        write_json(&connection_manifest_path(&directory), &manifest).unwrap();
-        let store = MemoryCredentialStore::new();
-        store.save(KeySource::File, 1, &record).unwrap();
-        write_json(
-            &history_path(&directory),
-            &HistoryFile {
-                format_version: HISTORY_FORMAT_VERSION,
-                server_url: "https://files.example.com/".to_string(),
-                connection_revision: "revision-a".to_string(),
-                entries: vec![
-                    entry("one", "revision-a"),
-                    HistoryEntry {
-                        server_url: Some("https://other.example.com/".to_string()),
-                        ..entry("wrong-server", "revision-a")
-                    },
-                    HistoryEntry {
-                        connection_revision: Some("revision-old".to_string()),
-                        ..entry("wrong-revision", "revision-a")
-                    },
-                ],
-            },
-        )
-        .unwrap();
-
-        let state = AppState::new_with_store(directory.clone(), Arc::new(store));
-        assert!(state.active_snapshot().is_some());
-        assert_eq!(state.snapshot_history().len(), 1);
-        assert_eq!(state.snapshot_history()[0].id, "one");
-        assert!(state.contains_current_entries(&["one".to_string()], "revision-a"));
-        assert!(!state.contains_current_entries(&["one".to_string()], "revision-b"));
-        assert!(!state.add_history_if_current(entry("late", "revision-a"), "revision-b"));
-        assert!(state
-            .remove_history_if_current(&["one".to_string()], "revision-b")
-            .is_none());
-
-        let _ = fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn a_committed_connection_survives_reopening_the_state() {
-        let directory =
-            std::env::temp_dir().join(format!("gokapi-state-test-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&directory).unwrap();
-        let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
-        let snapshot = ConnectionSnapshot {
-            settings: Settings {
-                server_url: "https://files.example.com/".to_string(),
-                days: 7,
-                ..Settings::default()
-            },
-            server_url: "https://files.example.com/".to_string(),
-            connection_revision: "revision-b".to_string(),
-            source: KeySource::File,
-            slot: 1,
-            api_key: "new-key".to_string(),
-        };
-        let record = StoredCredential {
-            api_key: snapshot.api_key.clone(),
-            server_url: snapshot.server_url.clone(),
-            connection_revision: snapshot.connection_revision.clone(),
-        };
-        store.save(KeySource::File, 1, &record).unwrap();
-        let state = AppState::new_with_store(directory.clone(), Arc::clone(&store));
-        state
-            .write_connection_manifest(&ConnectionManifest::from_snapshot(&snapshot))
-            .unwrap();
-        state.publish_connection(snapshot, true);
-
-        let reopened = AppState::new_with_store(directory.clone(), Arc::clone(&store));
-        let active = reopened.active_snapshot().unwrap();
-        assert_eq!(active.connection_revision, "revision-b");
-        assert_eq!(active.settings.days, 7);
-        assert!(reopened.snapshot_history().is_empty());
-        assert!(
-            read_json::<HistoryFile>(&history_path(&directory))
-                .unwrap()
-                .unwrap()
-                .connection_revision
-                == "revision-b"
-        );
-
-        let _ = fs::remove_dir_all(directory);
     }
 }

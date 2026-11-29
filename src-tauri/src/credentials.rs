@@ -1,13 +1,14 @@
 #[cfg(test)]
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::Mutex;
 
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
+
+use crate::atomic_file::{sync_parent, PreparedFile};
 
 pub const SERVICE: &str = "io.github.blackhornet74.gokapi-desktop";
 pub const SLOT_COUNT: u8 = 2;
@@ -28,7 +29,7 @@ impl KeySource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredCredential {
     pub api_key: String,
     pub server_url: String,
@@ -38,6 +39,7 @@ pub struct StoredCredential {
 pub trait CredentialStore: Send + Sync {
     fn save(&self, source: KeySource, slot: u8, record: &StoredCredential) -> Result<(), String>;
     fn load(&self, source: KeySource, slot: u8) -> Result<StoredCredential, String>;
+    fn remove(&self, source: KeySource, slot: u8) -> Result<(), String>;
 }
 
 pub struct SystemCredentialStore {
@@ -60,56 +62,28 @@ fn validate_slot(slot: u8) -> Result<(), String> {
 
 fn keyring_entry(slot: u8) -> Result<Entry, String> {
     validate_slot(slot)?;
-    Entry::new(SERVICE, &format!("api-key-v2-slot-{slot}")).map_err(|error| error.to_string())
+    Entry::new(SERVICE, &format!("api-key-v2-slot-{slot}"))
+        .map_err(|_| "could not open the credential slot".into())
 }
 
 fn file_path(data_dir: &Path, slot: u8) -> PathBuf {
     data_dir.join(format!("api-key-v2-slot-{slot}.json"))
 }
 
-fn write_exclusive(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
-    }
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
-    #[cfg(unix)]
-    {
-        if let Some(parent) = path.parent() {
-            if let Ok(directory) = fs::File::open(parent) {
-                let _ = directory.sync_all();
-            }
-        }
-    }
-    Ok(())
-}
-
 impl CredentialStore for SystemCredentialStore {
     fn save(&self, source: KeySource, slot: u8, record: &StoredCredential) -> Result<(), String> {
         validate_slot(slot)?;
-        let serialized = serde_json::to_string(record).map_err(|error| error.to_string())?;
         match source {
-            KeySource::Keyring => keyring_entry(slot)?
-                .set_password(&serialized)
-                .map_err(|error| error.to_string()),
-            KeySource::File => {
-                write_exclusive(&file_path(&self.data_dir, slot), serialized.as_bytes())
-                    .map_err(|error| error.to_string())
+            KeySource::Keyring => {
+                let serialized = serde_json::to_string(record)
+                    .map_err(|_| "could not encode credential record")?;
+                keyring_entry(slot)?
+                    .set_password(&serialized)
+                    .map_err(|_| "could not write the credential to the keyring".into())
             }
+            KeySource::File => PreparedFile::json(&file_path(&self.data_dir, slot), record)
+                .and_then(PreparedFile::replace)
+                .map_err(|error| error.to_string()),
         }
     }
 
@@ -118,11 +92,29 @@ impl CredentialStore for SystemCredentialStore {
         let serialized = match source {
             KeySource::Keyring => keyring_entry(slot)?
                 .get_password()
-                .map_err(|error| error.to_string())?,
+                .map_err(|_| "could not read the credential from the keyring")?,
             KeySource::File => fs::read_to_string(file_path(&self.data_dir, slot))
                 .map_err(|error| error.to_string())?,
         };
-        serde_json::from_str(&serialized).map_err(|error| error.to_string())
+        serde_json::from_str(&serialized).map_err(|_| "invalid credential record".into())
+    }
+
+    fn remove(&self, source: KeySource, slot: u8) -> Result<(), String> {
+        validate_slot(slot)?;
+        match source {
+            KeySource::Keyring => match keyring_entry(slot)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(_) => Err("could not remove the inactive keyring record".into()),
+            },
+            KeySource::File => {
+                let path = file_path(&self.data_dir, slot);
+                match fs::remove_file(&path) {
+                    Ok(()) => sync_parent(&path).map_err(|error| error.to_string()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                }
+            }
+        }
     }
 }
 
@@ -136,10 +128,6 @@ pub struct MemoryCredentialStore {
 
 #[cfg(test)]
 impl MemoryCredentialStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn with_keyring_unavailable() -> Self {
         Self {
             records: Mutex::new(HashMap::new()),
@@ -172,6 +160,14 @@ impl CredentialStore for MemoryCredentialStore {
             .get(&(source, slot))
             .cloned()
             .ok_or_else(|| "credential record not found".to_string())
+    }
+
+    fn remove(&self, source: KeySource, slot: u8) -> Result<(), String> {
+        if source == KeySource::Keyring && self.keyring_unavailable {
+            return Err("simulated keyring unavailable".to_string());
+        }
+        self.records.lock().unwrap().remove(&(source, slot));
+        Ok(())
     }
 }
 
@@ -206,7 +202,7 @@ mod tests {
         store
             .save(KeySource::File, 1, &record)
             .expect("save file record");
-        assert_eq!(store.load(KeySource::File, 1).unwrap(), record);
+        assert!(store.load(KeySource::File, 1).unwrap() == record);
 
         #[cfg(unix)]
         {

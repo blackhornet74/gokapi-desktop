@@ -3,266 +3,399 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Bootstrap } from "./types";
+import type { Bootstrap, DeleteResult, PickedImage, SaveConnectionResult, SyncResult, UploadResult } from "./types";
 
-const apiMocks = vi.hoisted(() => {
-  const errorCode = (error: unknown) =>
-    typeof error === "object" && error !== null && "code" in error
-      ? String((error as { code: unknown }).code)
-      : "unknown";
-  return {
-    isDesktop: false,
-    bootstrap: vi.fn(),
-    syncHistory: vi.fn(),
-    saveConnection: vi.fn(),
-    verifyServer: vi.fn(),
-    openPortal: vi.fn(),
-    copyText: vi.fn(),
-    uploadFile: vi.fn(),
-    cancelUpload: vi.fn(),
-    discardTemp: vi.fn(),
-    deleteRemote: vi.fn(),
-    deleteRemoteMany: vi.fn(),
-    pasteImage: vi.fn(),
-    prepareArchive: vi.fn(),
-    errorCode,
-    isCommandError: (value: unknown) =>
-      typeof value === "object" && value !== null && "code" in value,
-  };
-});
-
-vi.mock("./api", () => apiMocks);
+const api = vi.hoisted(() => ({
+  isDesktop: true,
+  bootstrap: vi.fn(),
+  syncHistory: vi.fn(),
+  saveConnection: vi.fn(),
+  openPortal: vi.fn(),
+  copyText: vi.fn(),
+  uploadFile: vi.fn(),
+  cancelUpload: vi.fn(),
+  discardTemp: vi.fn(),
+  deleteRemote: vi.fn(),
+  deleteRemoteMany: vi.fn(),
+  pasteImage: vi.fn(),
+  prepareArchive: vi.fn(),
+  errorCode: (error: { code?: string }) => error?.code ?? "unknown",
+}));
+const plugin = vi.hoisted(() => ({
+  isEnabled: vi.fn(),
+  enable: vi.fn(),
+  disable: vi.fn(),
+  pick: vi.fn(),
+  check: vi.fn(),
+  permission: vi.fn(),
+  notify: vi.fn(),
+}));
+vi.mock("./api", () => api);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }),
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: plugin.pick }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
-  isPermissionGranted: vi.fn(async () => false),
+  isPermissionGranted: plugin.permission,
   requestPermission: vi.fn(async () => "denied"),
-  sendNotification: vi.fn(),
+  sendNotification: plugin.notify,
 }));
-vi.mock("@tauri-apps/plugin-autostart", () => ({
-  isEnabled: vi.fn(async () => false),
-  enable: vi.fn(async () => undefined),
-  disable: vi.fn(async () => undefined),
-}));
+vi.mock("@tauri-apps/plugin-autostart", () => plugin);
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
-vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn(async () => null) }));
+vi.mock("@tauri-apps/plugin-updater", () => ({ check: plugin.check }));
 
 import App from "./App";
-import { disable as disableAutostart } from "@tauri-apps/plugin-autostart";
 
+const url = "https://files.example.com/share/";
+const a = { serverUrl: url, connectionRevision: "generation-a" };
+const b = { serverUrl: url, connectionRevision: "generation-b" };
+const first = { ...a, id: "same-id", name: "only-a.pdf", url: `${url}d?id=same-id`, time: "2026-11-28T10:00:00Z" };
+const second = { ...first, ...b, name: "only-b.pdf" };
 const boot: Bootstrap = {
-  settings: {
-    serverUrl: "https://files.example.com/",
-    days: 5,
-    downloads: 0,
-    language: "en",
-    refreshSeconds: 60,
-  },
+  settings: { serverUrl: url, days: 14, downloads: 7, language: "en", refreshSeconds: 0 },
   keyPresent: true,
   keySource: "keyring",
-  history: [],
+  history: [first],
   version: "0.1.0",
-  connectionRevision: "revision-test",
+  connectionRevision: a.connectionRevision,
   connectionSuspended: false,
+  connectionBlocked: false,
+  historyDurable: true,
+  historyRevision: 0,
 };
-
-const historyEntry = {
-  id: "history-one",
-  name: "history-one.pdf",
-  url: "https://files.example.com/d?id=history-one",
-  time: "2026-11-28T10:00:00Z",
-  serverUrl: "https://files.example.com/",
-  connectionRevision: "revision-test",
+const wizard: Bootstrap = { ...boot, keyPresent: false, keySource: null, history: [], connectionRevision: null, historyDurable: false };
+const newConnection: SaveConnectionResult = {
+  connectionChanged: true,
+  view: { ...boot, connectionRevision: b.connectionRevision, history: [second] },
 };
+const historyA: SyncResult = {
+  history: [first], stale: false, identity: a, logsAvailable: true, historyDurable: true, historyRevision: 1,
+};
+const historyB: SyncResult = { ...historyA, history: [second], identity: b };
+const emptyA: DeleteResult = { ...historyA, history: [], historyRevision: 2 };
 
-describe("App bootstrap transition", () => {
-  beforeEach(() => {
-    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    apiMocks.bootstrap.mockResolvedValue(boot);
-    apiMocks.syncHistory.mockResolvedValue({
-      history: [],
-      logsAvailable: false,
-      stale: false,
-      connectionRevision: "revision-test",
-    });
-    apiMocks.saveConnection.mockResolvedValue({
-      connectionChanged: true,
-      view: boot,
-    });
+function pending<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+let container: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+const text = () => container.textContent ?? "";
+function button(label: string, scope: ParentNode = container) {
+  const match = [...scope.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label);
+  if (!match) throw new Error(`Missing button: ${label}`);
+  return match;
+}
+async function click(label: string, scope?: ParentNode) {
+  await act(async () => button(label, scope).click());
+}
+async function mount() {
+  await act(async () => root.render(<App />));
+}
+async function inputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function credential(scope: ParentNode) {
+  await inputValue(scope.querySelector<HTMLInputElement>("input[type=password]")!, "test-fixture");
+}
+async function toggleAutostart(scope: ParentNode) {
+  const input = [...scope.querySelectorAll<HTMLInputElement>("input[type=checkbox]")]
+    .find((candidate) => candidate.closest("label")?.textContent?.includes("Start with the system"));
+  if (!input) throw new Error("Missing autostart checkbox");
+  await act(async () => input.click());
+}
+async function saveSettings(rotate = true) {
+  await click("Settings");
+  const dialog = container.querySelector("[role=dialog]")!;
+  if (rotate) await credential(dialog);
+  await click("Save", dialog);
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  api.bootstrap.mockResolvedValue(boot);
+  api.syncHistory.mockImplementation(async (identity) => identity.connectionRevision === a.connectionRevision ? historyA : historyB);
+  api.saveConnection.mockResolvedValue(newConnection);
+  plugin.isEnabled.mockResolvedValue(false);
+  vi.stubGlobal("confirm", vi.fn(() => true));
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("bootstrap and migration", () => {
+  it("opens the main view after bootstrap", async () => {
+    await mount();
+    expect(text()).toContain("Gokapi Desktop");
+    expect(text()).toContain("only-a.pdf");
+    expect(api.syncHistory).toHaveBeenCalledWith(a);
   });
 
-  afterEach(() => {
-    vi.clearAllMocks();
-    document.body.innerHTML = "";
+  it.each(["network", "forbidden"])("preserves settings and autostart, then shows unavailable sync (%s)", async (code) => {
+    api.bootstrap.mockResolvedValue(wizard);
+    api.syncHistory.mockRejectedValue({ code });
+    api.saveConnection.mockResolvedValue({ ...newConnection, view: { ...newConnection.view, history: [] } });
+    plugin.isEnabled.mockResolvedValue(true);
+    await mount();
+    expect(text()).toContain("This update needs the connection to be confirmed once");
+    expect(container.querySelector<HTMLInputElement>("input[type=url]")?.value).toBe(url);
+    expect(api.syncHistory).not.toHaveBeenCalled();
+    await credential(container);
+    await click("Continue");
+    expect(container.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(true);
+    await click("Save and start");
+    expect(api.saveConnection.mock.calls[0][0]).toEqual(boot.settings);
+    expect(api.syncHistory).toHaveBeenCalledWith(b);
+    expect(text()).toContain("Sent");
+    expect(container.querySelector(".sync-warning")).not.toBeNull();
+    expect(container.querySelector(".history li")).toBeNull();
+    expect(plugin.disable).not.toHaveBeenCalled();
+    expect(plugin.enable).not.toHaveBeenCalled();
+    api.syncHistory.mockResolvedValue(historyB);
+    await click("Refresh");
+    expect(text()).toContain("only-b.pdf");
+    expect(container.querySelector(".sync-warning")).toBeNull();
   });
 
-  it("opens the main view after the initial bootstrap", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
+  it("does not offer to overwrite a blocked manifest", async () => {
+    api.bootstrap.mockResolvedValue({ ...wizard, connectionBlocked: true, connectionSuspended: true });
+    await mount();
+    expect(container.querySelector("input[type=password]")).toBeNull();
+    expect(api.syncHistory).not.toHaveBeenCalled();
+    api.bootstrap.mockResolvedValue(boot);
+    await click("Retry");
+    expect(text()).toContain("only-a.pdf");
+  });
+});
 
-    await act(async () => {
-      root.render(<App />);
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    expect(container.textContent).toContain("Gokapi Desktop");
-    expect(container.textContent).toContain("Sent");
-
-    await act(async () => {
-      root.unmount();
-    });
+describe("transition and history intent", () => {
+  it("ignores an old empty result and keeps the new sync indicator", async () => {
+    const oldSync = pending<SyncResult>();
+    const save = pending<SaveConnectionResult>();
+    const newSync = pending<SyncResult>();
+    api.syncHistory.mockReturnValueOnce(oldSync.promise).mockReturnValueOnce(newSync.promise);
+    api.saveConnection.mockReturnValueOnce(save.promise);
+    await mount();
+    await saveSettings();
+    expect(button("Add files…").disabled).toBe(true);
+    expect(text()).toContain("only-a.pdf");
+    await act(async () => save.resolve(newConnection));
+    expect(api.syncHistory).toHaveBeenLastCalledWith(b);
+    await act(async () => oldSync.resolve({ ...historyA, history: [] }));
+    expect(text()).toContain("only-b.pdf");
+    expect(button("Syncing…").disabled).toBe(true);
+    await act(async () => newSync.resolve(historyB));
   });
 
-  it("keeps the active history when a sync result is stale", async () => {
-    apiMocks.bootstrap.mockResolvedValue({
-      ...boot,
-      history: [historyEntry],
-    });
-    apiMocks.syncHistory.mockResolvedValue({
-      history: null,
-      logsAvailable: null,
-      stale: true,
-      connectionRevision: "revision-test",
-    });
-
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(<App />);
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    expect(container.textContent).toContain("history-one.pdf");
-    expect(container.textContent).not.toContain("The links sent end here");
-
-    await act(async () => {
-      root.unmount();
-    });
+  it("does not apply an A refresh while its replacement is in progress", async () => {
+    const oldSync = pending<SyncResult>();
+    const save = pending<SaveConnectionResult>();
+    api.syncHistory.mockReturnValueOnce(oldSync.promise);
+    api.saveConnection.mockReturnValueOnce(save.promise);
+    await mount();
+    await saveSettings();
+    await act(async () => oldSync.resolve({ ...historyA, history: [] }));
+    expect(text()).toContain("only-a.pdf");
+    await act(async () => save.resolve(newConnection));
+    expect(text()).toContain("only-b.pdf");
   });
 
-  it("does not apply a stale delete result to the active history", async () => {
-    apiMocks.bootstrap.mockResolvedValue({
-      ...boot,
-      history: [historyEntry],
-    });
-    apiMocks.deleteRemote.mockResolvedValue({
-      history: null,
-      stale: true,
-      connectionRevision: "revision-old",
-    });
-    window.confirm = vi.fn(() => true);
-
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(<App />);
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    const deleteButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent === "Delete from server",
-    );
-    await act(async () => {
-      deleteButton?.click();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    expect(apiMocks.deleteRemote).toHaveBeenCalledWith(
-      "history-one",
-      "revision-test",
-    );
-    expect(container.textContent).toContain("history-one.pdf");
-    expect(container.textContent).toContain(
-      "The active connection changed. The previous operation was not applied to the current connection.",
-    );
-
-    await act(async () => {
-      root.unmount();
-    });
+  it("ignores a late sync error from A", async () => {
+    const old = pending<SyncResult>();
+    api.syncHistory.mockReturnValueOnce(old.promise);
+    await mount();
+    await saveSettings();
+    await act(async () => old.reject({ code: "forbidden" }));
+    expect(text()).toContain("only-b.pdf");
+    expect(container.querySelector(".sync-warning")).toBeNull();
   });
 
-  it("opens the main view after completing the wizard", async () => {
-    apiMocks.isDesktop = true;
-    apiMocks.bootstrap
-      .mockResolvedValueOnce({
-        ...boot,
-        keyPresent: false,
-        keySource: null,
-        history: [],
-        connectionRevision: null,
-      })
-      .mockResolvedValue(boot);
+  it("drops an open confirmation and resets selection even if the new account has the same ID", async () => {
+    const confirmation = pending<boolean>();
+    vi.mocked(window.confirm).mockImplementationOnce(() => confirmation.promise as unknown as boolean);
+    await mount();
+    await act(async () => container.querySelector<HTMLInputElement>(".history-check")!.click());
+    await click("Delete from server");
+    await saveSettings();
+    await act(async () => confirmation.resolve(true));
+    expect(api.deleteRemote).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLInputElement>(".history-check")?.checked).toBe(false);
+    expect(text()).toContain("only-b.pdf");
+  });
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-
+  it.each(["empty", "error"])("ignores a late admitted delete (%s) under B", async (outcome) => {
+    const deletion = pending<DeleteResult>();
+    api.deleteRemote.mockReturnValue(deletion.promise);
+    await mount();
+    await click("Delete from server");
+    expect(api.deleteRemote).toHaveBeenCalledWith(first.id, a);
+    await saveSettings();
     await act(async () => {
-      root.render(<App />);
+      if (outcome === "error") deletion.reject({ code: "forbidden" });
+      else deletion.resolve(emptyA);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(container.textContent).toContain("Connect your server");
-    expect(container.textContent).toContain(
-      "This update needs the connection to be confirmed once",
-    );
+    expect(text()).toContain("only-b.pdf");
+    expect(container.querySelector(".toast")).toBeNull();
+  });
 
-    const inputs = container.querySelectorAll("input");
-    expect(inputs[0].value).toBe("https://files.example.com/");
-    const setValue = (input: HTMLInputElement, value: string) => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )?.set;
-      setter?.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    };
+  it("preserves a deletion and requeues a sync when the first sync conflicts", async () => {
+    const sync = pending<SyncResult>();
+    api.syncHistory.mockResolvedValueOnce(historyA).mockReturnValueOnce(sync.promise)
+      .mockResolvedValueOnce({ ...historyA, history: [], historyRevision: 3 });
+    api.deleteRemote.mockResolvedValue(emptyA);
+    await mount();
+    await click("Refresh");
+    await click("Delete from server");
     await act(async () => {
-      setValue(inputs[0], "https://files.example.com");
-      setValue(inputs[1], "key-for-the-test");
+      sync.resolve({ ...historyA, history: null, stale: true, historyRevision: null });
+      await new Promise((resolve) => window.setTimeout(resolve, 1));
     });
+    expect(api.syncHistory).toHaveBeenCalledTimes(3);
+    expect(text()).not.toContain("only-a.pdf");
+  });
 
-    const continueButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent === "Continue",
-    );
-    await act(async () => {
-      continueButton?.click();
-    });
-    expect(container.textContent).toContain("Save and start");
+  it("releases a ZIP prepared for a previous connection without enqueuing it", async () => {
+    const archive = pending<PickedImage>();
+    plugin.pick.mockResolvedValue(["C:\\one.txt", "C:\\two.txt"]);
+    api.prepareArchive.mockReturnValue(archive.promise);
+    await mount();
+    await click("Add files…");
+    await click("One ZIP");
+    await saveSettings();
+    await act(async () => archive.resolve({ path: "temporary.zip", name: "temporary.zip" }));
+    expect(api.discardTemp).toHaveBeenCalledWith("temporary.zip");
+    expect(api.uploadFile).not.toHaveBeenCalled();
+  });
 
-    vi.mocked(disableAutostart).mockRejectedValueOnce(new Error("plugin unavailable"));
-    const finishButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent === "Save and start",
-    );
-    await act(async () => {
-      finishButton?.click();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+  it("discards an image returned after the connection changes", async () => {
+    const image = pending<PickedImage>();
+    api.pasteImage.mockReturnValue(image.promise);
+    await mount();
+    await click("Paste image");
+    await saveSettings();
+    await act(async () => image.resolve({ path: "temporary.png", name: "temporary.png" }));
+    expect(api.discardTemp).toHaveBeenCalledWith("temporary.png");
+    expect(api.uploadFile).not.toHaveBeenCalled();
+  });
 
-    expect(container.textContent).toContain("Gokapi Desktop");
-    expect(container.textContent).toContain("Sent");
-    expect(container.textContent).toContain(
-      "Connection saved, but the autostart preference could not be updated.",
-    );
+  it("invalidates queued A jobs and lets B upload before the old job finishes", async () => {
+    const oldUpload = pending<UploadResult>();
+    api.uploadFile.mockReturnValueOnce(oldUpload.promise)
+      .mockResolvedValueOnce({ ...historyB, entry: second });
+    plugin.pick.mockResolvedValueOnce(["C:\\one.txt", "C:\\two.txt"])
+      .mockResolvedValueOnce(["C:\\b.txt"]);
+    await mount();
+    await click("Add files…");
+    await click("Separate files");
+    expect(api.uploadFile).toHaveBeenCalledTimes(1);
+    await saveSettings();
+    await click("Add files…");
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(api.uploadFile.mock.calls[1][0].identity).toEqual(b);
+    await act(async () => oldUpload.resolve({ ...historyA, entry: { ...first, url: `${url}d?id=old-upload` } }));
+    expect(api.copyText).toHaveBeenCalledTimes(1);
+    expect(api.copyText).toHaveBeenCalledWith(second.url);
+    expect(text()).not.toContain("only-a.pdf");
+  });
 
-    await act(async () => {
-      root.unmount();
-    });
-    apiMocks.isDesktop = false;
+  it("retains the in-flight and queued jobs when only preferences are saved", async () => {
+    const upload = pending<UploadResult>();
+    const other = { ...first, id: "other", name: "other.pdf" };
+    plugin.pick.mockResolvedValue(["C:\\one.txt", "C:\\two.txt"]);
+    api.uploadFile.mockReturnValueOnce(upload.promise)
+      .mockResolvedValueOnce({ ...historyA, entry: other, history: [first, other], historyRevision: 3 });
+    api.saveConnection.mockResolvedValue({ view: { ...boot, historyRevision: 1 }, connectionChanged: false });
+    await mount();
+    await click("Add files…");
+    await click("Separate files");
+    await saveSettings(false);
+    await act(async () => upload.resolve({ ...historyA, entry: first, historyRevision: 2 }));
+    expect(api.uploadFile).toHaveBeenCalledTimes(2);
+    expect(api.uploadFile.mock.calls.every(([job]) => job.identity.connectionRevision === a.connectionRevision)).toBe(true);
+    expect(text()).toContain("other.pdf");
+    expect(text()).toContain("only-a.pdf");
+  });
+
+  it("does not show a copy toast or notification when a batch clipboard call finishes under B", async () => {
+    const copy = pending<void>();
+    api.copyText.mockReturnValue(copy.promise);
+    api.uploadFile.mockResolvedValue({ ...historyA, entry: first });
+    plugin.pick.mockResolvedValue(["C:\\one.txt"]);
+    plugin.permission.mockResolvedValue(true);
+    await mount();
+    await click("Add files…");
+    expect(api.copyText).toHaveBeenCalledWith(first.url);
+    await saveSettings();
+    await act(async () => copy.resolve());
+    expect(container.querySelector(".toast")).toBeNull();
+    expect(plugin.notify).not.toHaveBeenCalled();
+  });
+});
+
+describe("autostart and updates", () => {
+  it.each([
+    ["wizard", false], ["wizard", true], ["settings", false], ["settings", true],
+  ] as const)("%s remains usable when applying autostart %s fails", async (context, value) => {
+    const selectedPlugin = value ? plugin.enable : plugin.disable;
+    selectedPlugin.mockRejectedValue(new Error("plugin unavailable"));
+    if (context === "wizard") {
+      api.bootstrap.mockResolvedValue({ ...wizard, settings: { ...wizard.settings, serverUrl: "" } });
+      await mount();
+      await inputValue(container.querySelector("input[type=url]")!, url);
+      await credential(container);
+      await click("Continue");
+      if (value) await toggleAutostart(container);
+      await click("Save and start");
+    } else {
+      await mount();
+      await click("Settings");
+      const dialog = container.querySelector("[role=dialog]")!;
+      if (value) await toggleAutostart(dialog);
+      await click("Save", dialog);
+    }
+    expect(api.saveConnection).toHaveBeenCalledTimes(1);
+    expect(selectedPlugin).toHaveBeenCalledTimes(1);
+    expect(text()).toContain("Connection saved, but the autostart preference could not be updated.");
+    expect(text()).toContain("only-b.pdf");
+    expect(container.querySelector("[role=dialog]")).toBeNull();
+  });
+
+  it("waits for bootstrap after a lost response and does not resend the key or apply autostart", async () => {
+    const recovery = pending<Bootstrap>();
+    api.saveConnection.mockRejectedValue({ code: "unknown" });
+    api.bootstrap.mockResolvedValueOnce(boot).mockReturnValueOnce(recovery.promise);
+    await mount();
+    await saveSettings();
+    expect(button("Close").disabled).toBe(true);
+    expect(api.bootstrap).toHaveBeenCalledTimes(2);
+    await act(async () => recovery.resolve(newConnection.view));
+    expect(text()).toContain("only-b.pdf");
+    expect(api.saveConnection).toHaveBeenCalledTimes(1);
+    expect(plugin.disable).not.toHaveBeenCalled();
+    expect(plugin.enable).not.toHaveBeenCalled();
+  });
+
+  it("checks for updates without saving", async () => {
+    await mount();
+    await click("Settings");
+    await click("Check for updates");
+    expect(plugin.check).toHaveBeenCalledTimes(1);
+    expect(api.saveConnection).not.toHaveBeenCalled();
   });
 });

@@ -69,6 +69,7 @@ separate state library.
 | `gokapi.rs` | Gokapi API client, upload streaming/progress, list/log parsing, delete |
 | `state.rs` | Active connection snapshot, V2 manifest/history persistence, in-memory job cancellation map |
 | `credentials.rs` | Slotted keyring/file credential records containing the exact connection identity |
+| `atomic_file.rs` | Exclusive same-directory temporary files, file flush, replacement and directory synchronization |
 | `zip.rs` | Local ZIP creation for folders and multi-file archives |
 | `error.rs` | Serializable command error (`code`, optional `detail`) |
 
@@ -90,15 +91,15 @@ Capabilities are restricted to the main window in
 2. If no V2 manifest exists, legacy `settings.json` is used only to prefill the
    wizard; the legacy global key and `history.json` are never activated. This is
    the approved one-time migration.
-3. A malformed/future manifest, a missing or discordant credential record, or an
-   unknown source/slot puts the connection in a suspended state: no
-   authenticated polling or deletion is permitted until the user reconfigures
-   explicitly.
+3. A missing or discordant credential record suspends authenticated commands.
+   **Retry** rereads only the source and slot in the saved manifest; the wizard
+   can also explicitly reconfigure a recognized manifest. A malformed or
+   unknown manifest is preserved and cannot be overwritten from the wizard.
 4. `bootstrap` returns the public view: preferences, key presence/source, history,
-   version, connection identity and suspension state. The renderer applies this
+   version, connection identity, cache durability and suspension state. The renderer applies this
    view as one unit.
-5. `history-v2.json` is accepted only when its identity matches the active
-   connection. Legacy and mismatched caches are ignored without being rewritten.
+5. `history-v2.json` is accepted only when both the list and its rows match the
+   active identity. Legacy and mismatched caches do not authorize deletions.
 6. If a connection is active, the renderer calls `sync_history` with that exact
    identity. The result is applied only if the identity and local history
    revision are still current.
@@ -110,9 +111,9 @@ Capabilities are restricted to the main window in
    archive prompt carries that identity.
 2. A folder, or a multi-file archive chosen by the user, is zipped locally in
    the app's temporary directory.
-3. `upload_file` admits the job only if the expected connection revision is
+3. `upload_file` admits the job only if the expected URL and revision are
    still active, then takes one immutable `ConnectionSnapshot` containing URL,
-   key, source/slot and preferences.
+   revision and key.
 4. The snapshot is used for both `/api/info/config` and `/api/files/add`; no
    command reads URL and key separately.
 5. On success the returned file info is cached only if the same identity is
@@ -123,7 +124,7 @@ Capabilities are restricted to the main window in
 
 ### Sent synchronization
 
-`sync_history` receives the expected connection revision and admits one
+`sync_history` receives the expected URL and connection revision and admits one
 immutable snapshot before any HTTP request:
 
 1. Calls `/api/files/list` with the `apikey` header from that snapshot.
@@ -135,6 +136,9 @@ immutable snapshot before any HTTP request:
 5. Sorts by upload time and replaces `history-v2.json` only if both the local
    mutation revision and the connection identity are unchanged. A stale result
    returns no history and never clears the newer connection's cache.
+   The renderer rejects out-of-order history revisions and requests a fresh
+   sync after a conflict on the same connection. It ignores results from a
+   previous transition and shows a warning if sync is offline or denied.
 
 The server is the source of truth. Local-only removal was deliberately removed
 from the UI because the next sync would restore those entries.
@@ -143,9 +147,11 @@ from the UI because the next sync would restore those entries.
 
 `delete_remote` / `delete_remote_many` receive the connection identity captured
 when the user selected the rows, admit the matching snapshot, and verify that
-every ID belongs to the current history before the first HTTP request. The same
+every ID belongs to the current durably written history under the same lock,
+before the first HTTP request. The same
 snapshot supplies URL and key. At completion the cache is updated only if that
-identity is still active.
+identity is still active. A cache write error leaves the remote result intact
+but disables further deletion until the cache is persisted again.
 
 Bulk deletion returns one outcome per ID: `deleted`, `alreadyAbsent` (Gokapi
 `404` with error code 5), `failed`, or `notAttempted` after a connection
@@ -236,9 +242,13 @@ after explicit user consent.
 fallback file is protected by OS permissions, not encrypted at rest. Each
 credential record binds the key to the exact URL and UUID connection revision.
 The keyring is preferred; if unavailable, the file fallback is written without
-reading or deleting a keyring entry. A rotation prepares an inactive slot and
-publishes one manifest atomically. The previous global credential and legacy
-fallback are left untouched but never activated by V2.
+reading or deleting a keyring entry. A rotation prepares and verifies an
+inactive slot, then replaces the manifest and publishes connection and history
+under the same lock used for admission. An uncertain replacement suspends
+authenticated commands until bootstrap confirms a coherent manifest and
+credential. Inactive V2 slots are cleaned after a confirmed commit or recovery;
+cleanup failures do not undo the commit. The previous global credential and
+legacy fallback are left untouched but never activated by V2.
 
 ### ADR-004 — one active connection, conservative migration
 

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { isEnabled } from "@tauri-apps/plugin-autostart";
 
 import * as api from "../api";
 import { formatBytes, translate } from "../i18n";
@@ -10,13 +11,15 @@ interface Props {
   initialLanguage: Language;
   initialSettings: Settings;
   migration: boolean;
-  onCommit: (settings: Settings, key: string, autostart: boolean) => Promise<void>;
+  onRetry?: () => void;
+  onCommit: (settings: Settings, key: string, autostart: boolean | undefined) => Promise<void>;
 }
 
 export default function Wizard({
   initialLanguage,
   initialSettings,
   migration,
+  onRetry,
   onCommit,
 }: Props) {
   const [language, setLanguage] = useState<Language>(initialLanguage);
@@ -29,6 +32,16 @@ export default function Wizard({
   const [days, setDays] = useState(initialSettings.days);
   const [downloads, setDownloads] = useState(initialSettings.downloads);
   const [autostart, setAutostart] = useState(false);
+  const [autostartChoice, setAutostartChoice] = useState<boolean>();
+
+  useEffect(() => {
+    if (!migration || !api.isDesktop) return;
+    let mounted = true;
+    void isEnabled().then((enabled) => {
+      if (mounted) setAutostart(enabled);
+    }).catch(() => {});
+    return () => { mounted = false; };
+  }, [migration]);
 
   const t = (key: string, values?: Record<string, string | number>) =>
     translate(language, key, values);
@@ -67,7 +80,7 @@ export default function Wizard({
           refreshSeconds: initialSettings.refreshSeconds,
         },
         apiKey.trim(),
-        autostart,
+        migration ? autostartChoice : (autostartChoice ?? false),
       );
     } catch (failure) {
       setError(t(`errors.${api.errorCode(failure)}`));
@@ -138,6 +151,7 @@ export default function Wizard({
             {error && <div className="notice error">{error}</div>}
 
             <div className="row">
+              {onRetry && <button onClick={onRetry} disabled={busy}>{t("retry")}</button>}
               <button onClick={() => void verify()} disabled={busy || !serverUrl || !apiKey}>
                 {busy ? t("verifying") : t("verify")}
               </button>
@@ -179,8 +193,8 @@ export default function Wizard({
             <label className="check">
               <input
                 type="checkbox"
-                checked={autostart}
-                onChange={(event) => setAutostart(event.target.checked)}
+                checked={autostartChoice ?? autostart}
+                onChange={(event) => setAutostartChoice(event.target.checked)}
               />
               <span>
                 <strong>{t("autostart")}</strong>

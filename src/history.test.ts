@@ -24,7 +24,7 @@ describe("currentHistory", () => {
     expect(
       currentHistory(
         [
-          { ...entry, serverUrl: "https://files.example.com", connectionRevision: "revision-b" },
+          { ...entry, serverUrl: "https://files.example.com/", connectionRevision: "revision-b" },
           {
             ...entry,
             id: "old",
@@ -37,10 +37,9 @@ describe("currentHistory", () => {
             serverUrl: "https://files.example.com",
             connectionRevision: "revision-a",
           },
-          { ...entry, id: "legacy" },
+          { ...entry, id: "other-base", serverUrl: "https://files.example.com/other/", connectionRevision: "revision-b" },
         ],
-        "https://files.example.com/",
-        "revision-b",
+        { serverUrl: "https://files.example.com/", connectionRevision: "revision-b" },
       ).map((value) => value.id),
     ).toEqual(["one"]);
   });
@@ -49,7 +48,6 @@ describe("currentHistory", () => {
     expect(
       currentHistory(
         [{ ...entry, serverUrl: "https://files.example.com", connectionRevision: "revision-b" }],
-        "https://files.example.com/",
         null,
       ),
     ).toEqual([]);
