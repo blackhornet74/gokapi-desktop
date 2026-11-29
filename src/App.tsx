@@ -341,14 +341,16 @@ export default function App() {
     if (batch?.links.length && isCurrent(batch.identity)) {
       const { identity, links } = batch;
       const sequence = actionSequence.current;
+      const canCopy = () => isCurrent(identity, sequence);
       void refreshHistory(false);
       try {
-        await api.copyText(links.join("\n"));
-        if (isCurrent(identity, sequence)) {
+        const copied = await api.copyText(links.join("\n"), canCopy);
+        if (!copied) return;
+        if (canCopy()) {
           showToast(t("copied") + (links.length > 1 ? ` (${links.length})` : ""));
         }
       } catch (error) {
-        if (isCurrent(identity, sequence)) showToast(t(`errors.${api.errorCode(error)}`));
+        if (canCopy()) showToast(t(`errors.${api.errorCode(error)}`));
       }
       void notify(links.length, identity, sequence);
     }
@@ -540,12 +542,11 @@ export default function App() {
   const copyLink = useCallback(
     async (entry: HistoryEntry) => {
       const sequence = actionSequence.current;
-      if (!isCurrent(entry, sequence)) return;
+      const canCopy = () => isCurrent(entry, sequence);
       try {
-        await api.copyText(entry.url);
-        if (isCurrent(entry, sequence)) showToast(t("copied"));
+        if (await api.copyText(entry.url, canCopy) && canCopy()) showToast(t("copied"));
       } catch (error) {
-        if (isCurrent(entry, sequence)) showToast(t(`errors.${api.errorCode(error)}`));
+        if (canCopy()) showToast(t(`errors.${api.errorCode(error)}`));
       }
     },
     [isCurrent, showToast, t],

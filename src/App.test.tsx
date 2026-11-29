@@ -5,22 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Bootstrap, DeleteResult, PickedImage, SaveConnectionResult, SyncResult, UploadResult } from "./types";
 
-const api = vi.hoisted(() => ({
-  isDesktop: true,
-  bootstrap: vi.fn(),
-  syncHistory: vi.fn(),
-  saveConnection: vi.fn(),
-  openPortal: vi.fn(),
-  copyText: vi.fn(),
-  uploadFile: vi.fn(),
-  cancelUpload: vi.fn(),
-  discardTemp: vi.fn(),
-  deleteRemote: vi.fn(),
-  deleteRemoteMany: vi.fn(),
-  pasteImage: vi.fn(),
-  prepareArchive: vi.fn(),
-  errorCode: (error: { code?: string }) => error?.code ?? "unknown",
-}));
+const api = vi.hoisted(() => {
+  // The real copy helper chooses its desktop branch at module load.
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  return {
+    isDesktop: true,
+    bootstrap: vi.fn(),
+    syncHistory: vi.fn(),
+    saveConnection: vi.fn(),
+    openPortal: vi.fn(),
+    uploadFile: vi.fn(),
+    cancelUpload: vi.fn(),
+    discardTemp: vi.fn(),
+    deleteRemote: vi.fn(),
+    deleteRemoteMany: vi.fn(),
+    pasteImage: vi.fn(),
+    prepareArchive: vi.fn(),
+    errorCode: (error: { code?: string }) => error?.code ?? "unknown",
+  };
+});
 const plugin = vi.hoisted(() => ({
   isEnabled: vi.fn(),
   enable: vi.fn(),
@@ -29,13 +32,18 @@ const plugin = vi.hoisted(() => ({
   check: vi.fn(),
   permission: vi.fn(),
   notify: vi.fn(),
+  writeClipboard: vi.fn(),
 }));
-vi.mock("./api", () => api);
+vi.mock("./api", async (importOriginal) => {
+  const { copyText } = await importOriginal<typeof import("./api")>();
+  return { ...api, copyText };
+});
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: plugin.pick }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: plugin.writeClipboard }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: plugin.permission,
   requestPermission: vi.fn(async () => "denied"),
@@ -309,8 +317,8 @@ describe("transition and history intent", () => {
     expect(api.uploadFile).toHaveBeenCalledTimes(2);
     expect(api.uploadFile.mock.calls[1][0].identity).toEqual(b);
     await act(async () => oldUpload.resolve({ ...historyA, entry: { ...first, url: `${url}d?id=old-upload` } }));
-    expect(api.copyText).toHaveBeenCalledTimes(1);
-    expect(api.copyText).toHaveBeenCalledWith(second.url);
+    expect(plugin.writeClipboard).toHaveBeenCalledTimes(1);
+    expect(plugin.writeClipboard).toHaveBeenCalledWith(second.url);
     expect(text()).not.toContain("only-a.pdf");
   });
 
@@ -334,17 +342,50 @@ describe("transition and history intent", () => {
 
   it("does not show a copy toast or notification when a batch clipboard call finishes under B", async () => {
     const copy = pending<void>();
-    api.copyText.mockReturnValue(copy.promise);
+    plugin.writeClipboard.mockReturnValue(copy.promise);
     api.uploadFile.mockResolvedValue({ ...historyA, entry: first });
     plugin.pick.mockResolvedValue(["C:\\one.txt"]);
     plugin.permission.mockResolvedValue(true);
     await mount();
     await click("Add files…");
-    expect(api.copyText).toHaveBeenCalledWith(first.url);
+    expect(plugin.writeClipboard).toHaveBeenCalledWith(first.url);
     await saveSettings();
     await act(async () => copy.resolve());
     expect(container.querySelector(".toast")).toBeNull();
     expect(plugin.notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["automatic", "rotation"],
+    ["manual", "rotation"],
+    ["automatic", "current"],
+  ] as const)("checks the connection at the %s clipboard fallback (%s)", async (copy, scenario) => {
+    const primary = pending<void>();
+    plugin.writeClipboard.mockReturnValueOnce(primary.promise);
+    plugin.permission.mockResolvedValue(true);
+    const browserWrite = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText: browserWrite } });
+    api.uploadFile.mockResolvedValue({ ...historyA, entry: first });
+    plugin.pick.mockResolvedValue(["C:\\one.txt"]);
+
+    await mount();
+    await click(copy === "automatic" ? "Add files…" : "Copy link");
+    expect(plugin.writeClipboard).toHaveBeenCalledExactlyOnceWith(first.url);
+    if (scenario === "rotation") {
+      await saveSettings();
+      expect(text()).toContain("only-b.pdf");
+    }
+
+    await act(async () => primary.reject(new Error("clipboard plugin unavailable")));
+
+    if (scenario === "rotation") {
+      expect(browserWrite).not.toHaveBeenCalled();
+      expect(container.querySelector(".toast")).toBeNull();
+      expect(plugin.notify).not.toHaveBeenCalled();
+    } else {
+      expect(browserWrite).toHaveBeenCalledExactlyOnceWith(first.url);
+      expect(text()).toContain("Link copied");
+    }
   });
 });
 

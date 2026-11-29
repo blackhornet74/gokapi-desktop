@@ -69,20 +69,25 @@ export function errorCode(value: unknown): string {
   return isCommandError(value) ? value.code : "unknown";
 }
 
-export async function copyText(text: string): Promise<void> {
+export async function copyText(text: string, canCopy: () => boolean): Promise<boolean> {
+  if (!canCopy()) return false;
   if (!isDesktop) {
     await navigator.clipboard.writeText(text);
-    return;
+    return true;
   }
   try {
     await tauriWriteText(text);
   } catch {
+    // The browser fallback is a new write, admitted only if the original
+    // connection still owns the copy intent after the plugin has failed.
+    if (!canCopy()) return false;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
       throw { code: "clipboard" };
     }
   }
+  return true;
 }
 
 export async function bootstrap(): Promise<Bootstrap> {
