@@ -355,8 +355,9 @@ These are current limitations, not commitments to a roadmap.
     bootstrap/wizard transitions, stale sync/delete results and autostart
     failure; Rust store tests cover migration, restart, fallback and stale
     identity rejection.
-12. **Release 0.1.1** contains these fixes; macOS persistence verification
-    remains an external validation item rather than a code limitation.
+12. **Release 0.1.1** contains these fixes; native macOS persistence
+    verification (A9) passed on Apple Silicon on 2026-11-29 and is recorded in
+    `REVIEW_RESOLUTION.md`.
 
 ## 10. References
 

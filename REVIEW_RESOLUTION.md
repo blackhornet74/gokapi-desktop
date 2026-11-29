@@ -1,6 +1,6 @@
 # Risoluzione dei rilievi dell’arbitrato — Gokapi Desktop
 
-**Stato corrente:** le regressioni A4 e A5 indicate in [`REVIEW_CLOSURE.md`](REVIEW_CLOSURE.md) sono state riprodotte e corrette. Le verifiche locali sono passate; A9 resta incompleto su macOS. I risultati iniziali in questa pagina sono storici; le nuove evidenze e la procedura macOS sono nella sezione [Intervento dopo la chiusura indipendente](#intervento-dopo-la-chiusura-indipendente).
+**Stato corrente:** le regressioni A4 e A5 indicate in `REVIEW_CLOSURE.md` sono state riprodotte e corrette. Le verifiche locali sono passate; A9 è stato verificato anche su macOS nativo Apple Silicon il 29 novembre 2026 (evidenze nella sezione [Verifica A9](#verifica-a9--macos-nativo)). I risultati iniziali in questa pagina sono storici; le nuove evidenze e la procedura macOS sono nella sezione [Intervento dopo la chiusura indipendente](#intervento-dopo-la-chiusura-indipendente).
 
 ## Consegna iniziale
 
@@ -24,7 +24,7 @@ Il formato V2 e i suoi nomi su disco restano compatibili; non sono introdotte nu
 
 ## Accettazione
 
-Riferimento: [prove vincolanti dell’arbitrato](REVIEW_ARBITRATION.md#L67-L82). A9 indica la verifica di piattaforma richiesta in aggiunta agli otto casi funzionali.
+Riferimento: prove vincolanti dell’arbitrato (`REVIEW_ARBITRATION.md`, non incluso in questo repository). A9 indica la verifica di piattaforma richiesta in aggiunta agli otto casi funzionali.
 
 | ID | Esito delle verifiche | Evidenza |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Riferimento: [prove vincolanti dell’arbitrato](REVIEW_ARBITRATION.md#L67-L82).
 | **A6** | **Verificato** | Un sync antecedente a upload o delete non sovrascrive la mutazione; il refresh accodato converge. Salvare solo preferenze preserva snapshot/cache e mantiene i job correnti. [`commands.rs`](src-tauri/src/commands.rs#L713), [`App.test.tsx`](src/App.test.tsx#L257) |
 | **A7** | **Verificato** | Quattro esiti disgiunti su esattamente tre invii simulati, con nomi uguali; zero invii per selezione già obsoleta e nessuna rimozione dalla cache di B. Mantiene il conteggio IT/EN e la distinzione tra eliminazione e file già assente. [`commands.rs`](src-tauri/src/commands.rs#L661), [`i18n.test.ts`](src/i18n.test.ts) |
 | **A8** | **Verificato** | `enable` e `disable` falliscono separatamente nei due flussi con un solo commit e vista funzionante; nessuna chiamata al plugin quando il commit non è confermato; «Controlla aggiornamenti» non salva. Le transizioni bootstrap → principale e wizard → principale passano anche con la build browser di produzione. [`App.test.tsx`](src/App.test.tsx#L350) |
-| **A9** | **Parziale — verifica macOS mancante** | Sostituzione/riapertura su Windows x64 e Linux x64 (Ubuntu 26.04 su WSL, dati sul filesystem Linux). Smoke Linux con D-Bus isolato, senza Secret Service disponibile. Nessun ambiente macOS disponibile. |
+| **A9** | **Verificato** | Sostituzione/riapertura su Windows x64, Linux x64 (Ubuntu 26.04 su WSL, dati sul filesystem Linux) e macOS 26.6.2 arm64 su APFS con toolchain native. La procedura macOS ha eseguito i 5 test previsti; la suite Rust completa conta 35 test passati. Nessun accesso al Portachiavi personale né a Gokapi. |
 
 ## Test prima e dopo
 
@@ -63,7 +63,7 @@ I test di interruzione riaprono i file ai confini del commit o iniettano errori;
 
 ## Intervento dopo la chiusura indipendente
 
-**29 novembre 2026.** Base: `578dd439ad34a13093e639ede27acaec5a9fba70`, branch `main` pulito per i file tracciati. Letto integralmente [`REVIEW_CLOSURE.md`](REVIEW_CLOSURE.md); rieseguiti gli harness del validatore con dati sintetici. Le correzioni riguardano solo A4 e A5. I rapporti precedenti sono intatti e i commit restano locali.
+**29 novembre 2026.** Base: `578dd439ad34a13093e639ede27acaec5a9fba70`, branch `main` pulito per i file tracciati. Letto integralmente `REVIEW_CLOSURE.md` (non incluso in questo repository); rieseguiti gli harness del validatore con dati sintetici. Le correzioni riguardano solo A4 e A5. I rapporti precedenti sono intatti e i commit restano locali.
 
 ### A4 — Una cache obsoleta non può riacquistare autorità al riavvio
 
@@ -87,16 +87,28 @@ I test di interruzione riaprono i file ai confini del commit o iniettano errori;
 | Suite di progetto, Windows 11 x64 | 30 Rust e 43 frontend nella chiusura. | **35 Rust** con `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline`; **46 frontend** in 8 file con `npm test`. `cargo fmt -- --check`, `npm run build` e build Tauri debug Windows senza bundle riusciti. |
 | Primitive e fallback su Linux (Ubuntu 26.04/WSL2, ext4) | 16 test nella chiusura. | **17 passati** nell’harness con i moduli Rust del candidato. Secret Service assente e non attivabile sul bus D-Bus privato; nessun uso del keyring personale. |
 
-**Stato per criterio:** A4 e A5 verificati nelle prove appena descritte. Le suite complete e gli smoke di regressione confermano i percorsi già superati di A1, A2, A3, A6, A7 e A8. A9 resta **incompleto**: confermate Windows e Linux, manca macOS. Questi sono gli esiti dell’intervento, da sottoporre a verifica indipendente.
+**Stato per criterio:** A4 e A5 verificati nelle prove appena descritte. Le suite complete e gli smoke di regressione confermano i percorsi già superati di A1, A2, A3, A6, A7 e A8. A9 è **verificato**: Windows e Linux erano già confermati, macOS è stato verificato il 29 novembre 2026 su Apple Silicon. Questi sono gli esiti dell’intervento, da sottoporre a verifica indipendente.
 
 **Commit delle correzioni:**
 
 - `72c7d09171c2b847990d803065b427897db66a8a` — A4: `src-tauri/src/{state,state_tests,commands}.rs`, `README.md`, `docs/ARCHITECTURE.md`.
 - `0b0a429c5912c2183500642e69fb902660ccb4f8` — A5: `src/{api.ts,App.tsx,App.test.tsx}`; candidato contenente entrambe le correzioni.
 
-### Procedura A9 — macOS nativo
+### Verifica A9 — macOS nativo
 
-**Non eseguita:** l’ambiente disponibile è Windows con WSL2, senza macOS. Eseguire da una copia Git contenente il candidato su macOS **Apple Silicon**, con shell e toolchain native, un volume locale (APFS), Xcode Command Line Tools, Node.js 22.12+ e Rust compatibile con il `Cargo.lock` (`rust-version` del progetto: 1.90). I test usano directory temporanee, fixture sintetiche e uno store simulato; non avviano l’app, non accedono al Portachiavi personale e non chiamano Gokapi.
+**Eseguita il 29 novembre 2026.** Ambiente: macOS 26.6.2 (build 25G83) su **Apple Silicon** (arm64), volume locale **APFS**, Xcode Command Line Tools, Node.js 24.21.0, rustc 1.100.1 (`aarch64-apple-darwin`). Il candidato `0b0a429c5912c2183500642e69fb902660ccb4f8` è stato estratto con `git archive` in una directory temporanea con `TMPDIR` dedicato. I test usano directory temporanee, fixture sintetiche e uno store simulato; non avviano l’app, non accedono al Portachiavi personale e non chiamano Gokapi.
+
+**Esito:** 5 test eseguiti, 5 passati, 0 falliti; `npm run build` riuscito. La suite Rust completa sull’HEAD `7e195fe` (`cargo test --locked --manifest-path src-tauri/Cargo.toml --lib`) riporta **35 passati, 0 falliti**; la suite frontend (`npm test`) riporta **46 passati** in 8 file.
+
+| Test eseguito | Esito |
+| --- | --- |
+| `atomic_file::tests::temporary_file_is_private_before_the_first_write` | ok (permessi `0600` prima della prima scrittura) |
+| `atomic_file::tests::replaces_existing_file_and_discards_an_uncommitted_candidate` | ok (sostituzione di una destinazione esistente) |
+| `credentials::tests::writes_and_rereads_a_file_record_exactly` | ok (rilettura del record da file) |
+| `state::tests::after_replacement_reopen_reads_new_pair_and_bootstrap_resolves_uncertainty` | ok (rilettura dello stato ai confini della sostituzione del manifesto) |
+| `commands::tests::refresh_cannot_restore_restart_trust_while_a_delete_is_pending` | ok (rilettura della cache nei passaggi del checkpoint) |
+
+Procedure riproducibile usata (script originale della consegna):
 
 ```bash
 set -euo pipefail
@@ -137,4 +149,4 @@ printf 'Log: %s\n' "$scratch/a9.log"
 cat "$scratch/a9.log"
 ```
 
-**Esito atteso:** 2 test per `atomic_file::tests` (incluso `0600` alla creazione e sostituzione di una destinazione esistente), 1 per la rilettura del record da file, 1 che riapre lo stato ai confini della sostituzione del manifesto nei due store simulati e 1 che riapre la cache nei passaggi del checkpoint. Registrare SHA, versione di macOS, architettura, filesystem e il riepilogo di ciascun test nel risultato della verifica. Un filtro che esegue zero test non vale come prova.
+**Esito osservato:** 2 test passati per `atomic_file::tests` (incluso `0600` alla creazione e sostituzione di una destinazione esistente), 1 per la rilettura del record da file, 1 che riapre lo stato ai confini della sostituzione del manifesto nei due store simulati e 1 che riapre la cache nei passaggi del checkpoint. Dati registrati: commit `0b0a429c5912c2183500642e69fb902660ccb4f8`, macOS 26.6.2 build 25G83, arm64, APFS, rustc 1.100.1. Un filtro che esegue zero test non vale come prova.
