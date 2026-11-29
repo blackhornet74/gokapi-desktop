@@ -152,6 +152,55 @@ pub(crate) fn row(identity: &ConnectionIdentity, id: &str) -> HistoryEntry {
     }
 }
 
+impl AppState {
+    pub(crate) fn admit(
+        &self,
+        expected: &ConnectionIdentity,
+        ids: Option<&[String]>,
+    ) -> Result<(Arc<ConnectionSnapshot>, u64), CommandError> {
+        let state = self.active.lock().unwrap();
+        Ok((
+            Arc::clone(state.admit(expected, ids)?),
+            state.history.revision,
+        ))
+    }
+
+    pub(crate) fn add_history(&self, entry: HistoryEntry) -> Option<HistorySnapshot> {
+        self.begin_history_request(&entry.identity, HistoryRequestKind::Upload)
+            .ok()?
+            .finish(HistoryUpdate::Upload(entry))
+    }
+
+    fn replace_history(
+        &self,
+        identity: &ConnectionIdentity,
+        revision: u64,
+        entries: Vec<HistoryEntry>,
+    ) -> Option<HistorySnapshot> {
+        let request = self
+            .begin_history_request(identity, HistoryRequestKind::Refresh)
+            .ok()?;
+        if request.revision != revision {
+            return None;
+        }
+        request.finish(HistoryUpdate::Refresh(entries))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn remove_history(
+        &self,
+        identity: &ConnectionIdentity,
+        ids: &[String],
+    ) -> Option<HistorySnapshot> {
+        self.begin_history_request(identity, HistoryRequestKind::Delete(ids))
+            .ok()?
+            .finish(HistoryUpdate::Delete {
+                confirmed: ids,
+                uncertain: false,
+            })
+    }
+}
+
 fn manifest(state: &AppState) -> ConnectionManifest {
     let ManifestState::Known(manifest) = read_manifest(&state.manifest_path()) else {
         panic!("expected a recognized manifest");
@@ -470,6 +519,96 @@ fn unpersisted_history_does_not_authorize_delete_and_refresh_restores_it() {
     assert_eq!(dir.open().view().history, vec![entry]);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_locked_stale_history_file_cannot_authorize_delete_after_reopening() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = Sandbox::new();
+    let state = dir.open();
+    let a = activate(&state, settings(A), KEY_A, true, None);
+    let removed_ids = [String::from("removed")];
+    assert!(state.add_history(row(&a, &removed_ids[0])).unwrap().durable);
+    assert!(state.admit(&a, Some(&removed_ids)).is_ok());
+
+    let path = state.history_path();
+    let old_bytes = fs::read(&path).unwrap();
+    // FILE_SHARE_READ: readers can still open this file, but replacement and
+    // deletion fail while the handle is open.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let result = state.remove_history(&a, &removed_ids).unwrap();
+    assert!(!result.durable && result.entries.is_empty());
+    assert!(state.admit(&a, Some(&removed_ids)).is_err());
+    assert!(fs::read(&path).unwrap() == old_bytes);
+    drop(held);
+    drop(state);
+
+    let reopened = dir.open();
+    assert_eq!(identity(&reopened.view()), a);
+    assert!(
+        reopened.admit(&a, Some(&removed_ids)).is_err(),
+        "the surviving stale file must not authorize a delete after restart"
+    );
+    assert!(reopened.view().history.is_empty());
+    let (_, revision) = reopened.admit(&a, None).unwrap();
+    let current = row(&a, "current");
+    assert!(
+        reopened
+            .replace_history(&a, revision, vec![current.clone()])
+            .unwrap()
+            .durable
+    );
+    let recovered = dir.open();
+    assert_eq!(recovered.view().history, vec![current.clone()]);
+    assert!(recovered.admit(&a, Some(&removed_ids)).is_err());
+    assert!(recovered.admit(&a, Some(&[current.id])).is_ok());
+}
+
+#[test]
+fn history_from_older_v2_builds_stays_visible_offline_but_requires_a_refresh_for_delete() {
+    let dir = Sandbox::new();
+    let state = dir.open();
+    let a = activate(&state, settings(A), KEY_A, true, None);
+    let old = row(&a, "old");
+    let path = state.history_path();
+    fs::remove_file(history_checkpoint_path(&path)).unwrap();
+    PreparedFile::json(
+        &path,
+        &HistoryFile {
+            format_version: 2,
+            identity: a.clone(),
+            checkpoint: None,
+            entries: vec![old.clone()],
+        },
+    )
+    .unwrap()
+    .replace()
+    .unwrap();
+    drop(state);
+
+    let reopened = dir.open();
+    assert_eq!(reopened.view().history, vec![old.clone()]);
+    assert!(reopened.admit(&a, Some(&[old.id.clone()])).is_err());
+    let uploaded = row(&a, "new");
+    let after_upload = reopened.add_history(uploaded.clone()).unwrap();
+    assert_eq!(after_upload.entries, vec![uploaded.clone(), old.clone()]);
+    assert!(!after_upload.durable);
+    assert!(dir.open().admit(&a, Some(&[old.id.clone()])).is_err());
+
+    let result = reopened
+        .replace_history(&a, after_upload.revision, vec![uploaded.clone()])
+        .unwrap();
+    assert!(result.durable);
+    let recovered = dir.open();
+    assert_eq!(recovered.view().history, vec![uploaded.clone()]);
+    assert!(recovered.admit(&a, Some(&[old.id])).is_err());
+    assert!(recovered.admit(&a, Some(&[uploaded.id])).is_ok());
+}
+
 #[test]
 fn mixed_or_corrupt_history_is_ignored_after_reopening() {
     let dir = Sandbox::new();
@@ -482,6 +621,7 @@ fn mixed_or_corrupt_history_is_ignored_after_reopening() {
     let file = HistoryFile {
         format_version: 2,
         identity: a.clone(),
+        checkpoint: None,
         entries: vec![row(&a, "known"), row(&legacy, "same-id")],
     };
     PreparedFile::json(&state.history_path(), &file)

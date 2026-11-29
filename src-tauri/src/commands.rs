@@ -11,7 +11,7 @@ use crate::error::CommandError;
 use crate::gokapi::{self, DeleteOutcome, UploadOptions};
 use crate::state::{
     AppState, ConnectionIdentity, ConnectionSnapshot, ConnectionView, HistoryEntry,
-    HistorySnapshot, Settings,
+    HistoryRequestKind, HistorySnapshot, HistoryUpdate, Settings,
 };
 use crate::zip;
 
@@ -283,16 +283,16 @@ where
     F: FnOnce(Arc<ConnectionSnapshot>) -> Fut,
     Fut: Future<Output = Result<HistoryEntry, CommandError>>,
 {
-    let (snapshot, _) = state.admit(&identity, None)?;
-    let (entry, history) = match upload(snapshot).await {
+    let request = state.begin_history_request(&identity, HistoryRequestKind::Upload)?;
+    let (entry, history) = match upload(request.snapshot()).await {
         Ok(entry) if entry.identity != identity => {
             return Err(CommandError::new("invalid_response"))
         }
-        Ok(entry) => match state.add_history(entry.clone()) {
+        Ok(entry) => match request.finish(HistoryUpdate::Upload(entry.clone())) {
             Some(history) => (Some(entry), Some(history)),
             None => (None, None),
         },
-        Err(error) if state.is_current(&identity) => return Err(error),
+        Err(error) if request.is_current() => return Err(error),
         Err(_) => (None, None),
     };
     Ok(UploadResult {
@@ -332,10 +332,13 @@ where
     Fut: Future<Output = Result<DeleteOutcome, CommandError>>,
 {
     let ids = [id];
-    let (snapshot, _) = state.admit(&identity, Some(&ids))?;
-    let history = match delete(snapshot, ids[0].clone()).await {
-        Ok(_) => state.remove_history(&identity, &ids),
-        Err(error) if state.is_current(&identity) => return Err(error),
+    let request = state.begin_history_request(&identity, HistoryRequestKind::Delete(&ids))?;
+    let history = match delete(request.snapshot(), ids[0].clone()).await {
+        Ok(_) => request.finish(HistoryUpdate::Delete {
+            confirmed: &ids,
+            uncertain: false,
+        }),
+        Err(error) if request.is_current() => return Err(error),
         Err(_) => None,
     };
     Ok(DeleteResult::from_history(identity, history))
@@ -355,17 +358,14 @@ where
     if unique.len() != ids.len() {
         return Err(CommandError::new("unsupported"));
     }
-    let (snapshot, _) = state.admit(&identity, Some(&ids))?;
+    let request = state.begin_history_request(&identity, HistoryRequestKind::Delete(&ids))?;
     let mut confirmed = Vec::new();
     let mut outcomes = Vec::new();
     for id in ids {
-        let status = if state
-            .admit(&identity, Some(std::slice::from_ref(&id)))
-            .is_err()
-        {
+        let status = if !request.can_delete(&id) {
             DeleteStatus::NotAttempted
         } else {
-            match delete_one(Arc::clone(&snapshot), id.clone()).await {
+            match delete_one(request.snapshot(), id.clone()).await {
                 Ok(DeleteOutcome::Deleted) => {
                     confirmed.push(id.clone());
                     DeleteStatus::Deleted
@@ -379,7 +379,13 @@ where
         };
         outcomes.push(DeleteEntryResult { id, status });
     }
-    let history = state.remove_history(&identity, &confirmed);
+    let uncertain = outcomes
+        .iter()
+        .any(|entry| entry.status == DeleteStatus::Failed);
+    let history = request.finish(HistoryUpdate::Delete {
+        confirmed: &confirmed,
+        uncertain,
+    });
     Ok(BulkDeleteResult {
         result: DeleteResult::from_history(identity, history),
         outcomes,
@@ -408,14 +414,14 @@ where
     F: FnOnce(Arc<ConnectionSnapshot>) -> Fut,
     Fut: Future<Output = Result<gokapi::ServerHistory, CommandError>>,
 {
-    let (snapshot, revision) = state.admit(&identity, None)?;
-    let (history, logs_available) = match fetch_history(snapshot).await {
+    let request = state.begin_history_request(&identity, HistoryRequestKind::Refresh)?;
+    let (history, logs_available) = match fetch_history(request.snapshot()).await {
         Ok(result) => {
-            let history = state.replace_history(&identity, revision, result.entries);
+            let history = request.finish(HistoryUpdate::Refresh(result.entries));
             let logs = history.as_ref().map(|_| result.logs_available);
             (history, logs)
         }
-        Err(error) if state.is_current(&identity) => return Err(error),
+        Err(error) if request.is_current() => return Err(error),
         Err(_) => (None, None),
     };
     Ok(SyncResult {
@@ -756,5 +762,91 @@ mod tests {
             assert_eq!(fresh.result.history.unwrap(), current);
             assert_eq!(dir.open().view().history, current);
         }
+    }
+
+    #[tokio::test]
+    async fn refresh_cannot_restore_restart_trust_while_a_delete_is_pending() {
+        let dir = Sandbox::new();
+        let state = dir.open();
+        let a = activate(&state, settings(URL_A), KEY_A, true, None);
+        let deleted = row(&a, "removed");
+        let current = row(&a, "current");
+        state.add_history(deleted.clone()).unwrap();
+        state.add_history(current.clone()).unwrap();
+        let ids = [deleted.id.clone()];
+        assert!(dir.open().admit(&a, Some(&ids)).is_ok());
+
+        let (release, wait) = oneshot::channel();
+        let mut delete = std::pin::pin!(delete_operation(
+            &state,
+            deleted.id.clone(),
+            a.clone(),
+            |_, _| async {
+                wait.await.unwrap();
+                Ok(DeleteOutcome::Deleted)
+            },
+        ));
+        assert!(futures_util::poll!(&mut delete).is_pending());
+        assert!(dir.open().admit(&a, Some(&ids)).is_err());
+        let sync = sync_operation(&state, a.clone(), |_| async {
+            Ok(gokapi::ServerHistory {
+                entries: vec![deleted.clone(), current.clone()],
+                logs_available: true,
+            })
+        })
+        .await
+        .unwrap();
+        assert!(!sync.result.stale);
+        assert!(dir.open().admit(&a, Some(&ids)).is_err());
+
+        release.send(()).unwrap();
+        let result = delete.await.unwrap();
+        assert_eq!(result.history.unwrap(), vec![current.clone()]);
+        assert_eq!(result.history_durable, Some(true));
+        let reopened = dir.open();
+        assert!(reopened.admit(&a, Some(&ids)).is_err());
+        assert!(reopened.admit(&a, Some(&[current.id])).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_refresh_keeps_a_previously_verified_offline_cache() {
+        let dir = Sandbox::new();
+        let state = dir.open();
+        let a = activate(&state, settings(URL_A), KEY_A, true, None);
+        let entry = row(&a, "offline");
+        state.add_history(entry.clone()).unwrap();
+        let result = sync_operation(&state, a.clone(), |_| async {
+            Err(CommandError::new("forbidden"))
+        })
+        .await;
+        assert!(matches!(result, Err(error) if error.code == "forbidden"));
+        let reopened = dir.open();
+        assert_eq!(reopened.view().history, vec![entry.clone()]);
+        assert!(reopened.admit(&a, Some(&[entry.id])).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn delete_never_reaches_transport_if_a_valid_checkpoint_cannot_be_revoked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = Sandbox::new();
+        let state = dir.open();
+        let a = activate(&state, settings(URL_A), KEY_A, true, None);
+        let entry = row(&a, "locked-checkpoint");
+        state.add_history(entry.clone()).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(dir.0.join("history-v2.checkpoint.json"))
+            .unwrap();
+        let result = delete_operation(&state, entry.id.clone(), a.clone(), |_, _| async {
+            panic!("cannot safely call transport before revoking restart trust")
+        })
+        .await;
+        assert!(matches!(result, Err(error) if error.code == "io"));
+        drop(held);
+        assert_eq!(dir.open().view().history, vec![entry.clone()]);
+        assert!(dir.open().admit(&a, Some(&[entry.id])).is_ok());
     }
 }

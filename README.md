@@ -74,7 +74,7 @@ The builds are **not signed** with an OS code-signing certificate:
 
 The API key is stored in the operating-system credential store (Windows Credential Manager, macOS Keychain, Secret Service on Linux). If no keyring is available, the app asks before falling back to a file in its per-user configuration directory. On Unix the file is created with `0600`; on Windows it inherits the permissions of the user profile. The fallback contains the key and the connection identity and is not encrypted at rest. The old global credential and legacy history files are left untouched.
 
-If the referenced credential store becomes unavailable, use **Retry** to reopen the saved connection or explicitly enter a new key. A connection file from a newer version is left intact. When Sent cannot sync, the app shows any matching local history and an availability warning. If that history could not be saved, refresh Sent successfully before making server deletions.
+If the referenced credential store becomes unavailable, use **Retry** to reopen the saved connection or explicitly enter a new key. A connection file from a newer version is left intact. When Sent cannot sync, the app shows any matching local history and an availability warning. If that history could not be saved, or comes from a build without cache checkpoints, refresh Sent successfully before making server deletions.
 
 ## Updates
 

@@ -148,10 +148,10 @@ from the UI because the next sync would restore those entries.
 `delete_remote` / `delete_remote_many` receive the connection identity captured
 when the user selected the rows, admit the matching snapshot, and verify that
 every ID belongs to the current durably written history under the same lock,
-before the first HTTP request. The same
-snapshot supplies URL and key. At completion the cache is updated only if that
-identity is still active. A cache write error leaves the remote result intact
-but disables further deletion until the cache is persisted again.
+before the first HTTP request. The same snapshot supplies URL and key. At
+completion the cache is updated only if that identity is still active. A cache
+write error leaves the remote result intact but prevents the obsolete snapshot
+from authorizing further deletion, including after restart.
 
 Bulk deletion returns one outcome per ID: `deleted`, `alreadyAbsent` (Gokapi
 `404` with error code 5), `failed`, or `notAttempted` after a connection
@@ -173,7 +173,8 @@ GitHub Actions secrets and are not in the repository.
 | --- | --- | --- |
 | Active connection | app config directory, `connection-v2.json` | Format version, preferences, normalized URL, UUID revision, source/slot; never contains the key |
 | Credential record | keyring slot or `api-key-v2-slot-N.json` | Key, normalized URL and connection revision are stored together; keyring is preferred, file fallback requires consent and is `0600` on Unix |
-| History cache | app config directory, `history-v2.json` | Identity of the whole list plus entries; accepted only for the active connection |
+| History cache | app config directory, `history-v2.json` | Identity of the whole list, entries and a checkpoint ID; accepted only for the active connection |
+| History checkpoint | app config directory, `history-v2.checkpoint.json` | The ID of the persisted, verified cache; no connection settings or secrets |
 | Legacy settings | app config directory, `settings.json` | Read once to prefill the migration wizard; not an authority after V2 |
 | Legacy history | app config directory, `history.json` | Never read or rewritten by V2 |
 | Upload queue | renderer memory | Items carry the connection identity; not persisted across restarts |
@@ -186,6 +187,16 @@ its exact reread before publishing the manifest. If the process stops before
 the manifest replacement, the old connection remains active; after the
 replacement, the new connection is active on the next startup. The API key is
 never written to the frontend, manifest, history or diagnostics.
+
+Before admitting a refresh, upload or delete, the backend revokes the prior
+history checkpoint on disk. An inability to revoke it stops the request before
+HTTP. The checkpoint returns only after all requests on that snapshot have
+finished and the current cache has been persisted and verified. An uncertain
+mutation keeps it revoked until a successful refresh; a failed read-only
+refresh can retain a previously verified cache. An obsolete cache cannot
+regain authority even if its file cannot be replaced or removed. Older V2
+caches without a checkpoint ID may still be displayed offline; they require a
+full successful refresh before they can authorize deletion.
 
 ## 6. Security model
 

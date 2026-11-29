@@ -103,7 +103,20 @@ struct HistoryFile {
     format_version: u32,
     #[serde(flatten)]
     identity: ConnectionIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<String>,
     entries: Vec<HistoryEntry>,
+}
+
+#[derive(Default)]
+struct HistoryCache {
+    entries: Vec<HistoryEntry>,
+    revision: u64,
+    /// Identifies a verified snapshot flushed to disk. While requests are
+    /// pending, only this process may trust it; the on-disk proof is revoked.
+    checkpoint: Option<String>,
+    pending: usize,
+    needs_refresh: bool,
 }
 
 #[derive(Serialize)]
@@ -140,17 +153,96 @@ struct Recovery {
 struct ActiveState {
     manifest: ManifestState,
     snapshot: Option<Arc<ConnectionSnapshot>>,
-    history: Vec<HistoryEntry>,
-    history_revision: u64,
-    history_durable: bool,
+    history: HistoryCache,
     recovery: Option<Recovery>,
 }
 
 impl ActiveState {
-    fn current(&self, identity: &ConnectionIdentity) -> bool {
-        self.snapshot
+    fn admit(
+        &self,
+        expected: &ConnectionIdentity,
+        delete_ids: Option<&[String]>,
+    ) -> Result<&Arc<ConnectionSnapshot>, CommandError> {
+        let snapshot = self
+            .snapshot
             .as_ref()
-            .is_some_and(|snapshot| &snapshot.identity == identity)
+            .ok_or_else(|| CommandError::new("unauthorized"))?;
+        if &snapshot.identity != expected {
+            return Err(CommandError::new("stale_connection"));
+        }
+        if let Some(ids) = delete_ids {
+            if self.history.checkpoint.is_none() {
+                return Err(CommandError::new("history_unavailable"));
+            }
+            if !ids
+                .iter()
+                .all(|id| self.history.entries.iter().any(|entry| &entry.id == id))
+            {
+                return Err(CommandError::new("stale_profile"));
+            }
+        }
+        Ok(snapshot)
+    }
+}
+
+pub enum HistoryRequestKind<'a> {
+    Refresh,
+    Upload,
+    Delete(&'a [String]),
+}
+
+pub enum HistoryUpdate<'a> {
+    Refresh(Vec<HistoryEntry>),
+    Upload(HistoryEntry),
+    Delete {
+        confirmed: &'a [String],
+        uncertain: bool,
+    },
+}
+
+pub struct HistoryRequest<'a> {
+    app: &'a AppState,
+    snapshot: Arc<ConnectionSnapshot>,
+    revision: u64,
+    mutates_remote: bool,
+    finished: bool,
+}
+
+impl HistoryRequest<'_> {
+    pub fn snapshot(&self) -> Arc<ConnectionSnapshot> {
+        Arc::clone(&self.snapshot)
+    }
+
+    fn matches(&self, state: &ActiveState) -> bool {
+        state
+            .snapshot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &self.snapshot))
+    }
+
+    pub fn is_current(&self) -> bool {
+        self.matches(&self.app.active.lock().unwrap())
+    }
+
+    pub fn can_delete(&self, id: &String) -> bool {
+        let state = self.app.active.lock().unwrap();
+        self.matches(&state)
+            && state
+                .admit(&self.snapshot.identity, Some(std::slice::from_ref(id)))
+                .is_ok()
+    }
+
+    pub fn finish(mut self, update: HistoryUpdate<'_>) -> Option<HistorySnapshot> {
+        self.finished = true;
+        self.app.finish_history_request(&self, Some(update))
+    }
+}
+
+impl Drop for HistoryRequest<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.app.finish_history_request(self, None);
+        }
     }
 }
 
@@ -206,7 +298,11 @@ fn load_snapshot(
     }))
 }
 
-fn load_history(path: &Path, snapshot: Option<&ConnectionSnapshot>) -> Option<Vec<HistoryEntry>> {
+fn history_checkpoint_path(history_path: &Path) -> PathBuf {
+    history_path.with_extension("checkpoint.json")
+}
+
+fn load_history(path: &Path, snapshot: Option<&ConnectionSnapshot>) -> Option<HistoryCache> {
     let identity = &snapshot?.identity;
     let file = read_json::<HistoryFile>(path).ok()??;
     if file.format_version != 2 || &file.identity != identity {
@@ -220,7 +316,20 @@ fn load_history(path: &Path, snapshot: Option<&ConnectionSnapshot>) -> Option<Ve
     {
         return None;
     }
-    Some(file.entries)
+    if let Some(checkpoint) = &file.checkpoint {
+        let committed = read_json::<String>(&history_checkpoint_path(path)).ok()??;
+        if *checkpoint != committed {
+            return None;
+        }
+    }
+    Some(HistoryCache {
+        entries: file.entries,
+        // An older V2 cache can still be shown offline, but its validity
+        // after a failed write cannot be established without a fresh sync.
+        needs_refresh: file.checkpoint.is_none(),
+        checkpoint: file.checkpoint,
+        ..HistoryCache::default()
+    })
 }
 
 impl AppState {
@@ -255,9 +364,7 @@ impl AppState {
             active: Mutex::new(ActiveState {
                 manifest,
                 snapshot,
-                history_durable: history.is_some(),
                 history: history.unwrap_or_default(),
-                history_revision: 0,
                 recovery: None,
             }),
             writers: Mutex::new(()),
@@ -290,7 +397,7 @@ impl AppState {
             key_source: manifest
                 .filter(|_| key_present)
                 .map(|manifest| manifest.credential_source.as_str()),
-            history: state.history.clone(),
+            history: state.history.entries.clone(),
             connection_revision: state
                 .snapshot
                 .as_ref()
@@ -299,8 +406,8 @@ impl AppState {
                 && (!matches!(state.manifest, ManifestState::Missing) || state.recovery.is_some()),
             connection_blocked: matches!(state.manifest, ManifestState::Blocked)
                 || state.recovery.is_some(),
-            history_durable: state.history_durable,
-            history_revision: state.history_revision,
+            history_durable: state.history.checkpoint.is_some(),
+            history_revision: state.history.revision,
         }
     }
 
@@ -343,7 +450,8 @@ impl AppState {
             }
             _ => None,
         };
-        let history = load_history(&self.history_path(), snapshot.as_deref());
+        let mut history =
+            load_history(&self.history_path(), snapshot.as_deref()).unwrap_or_default();
         let mut state = self.active.lock().unwrap();
         if state.recovery.is_some() && snapshot.is_none() && !matches!(disk, ManifestState::Missing)
         {
@@ -352,9 +460,8 @@ impl AppState {
         state.recovery = None;
         state.manifest = disk;
         state.snapshot = snapshot;
-        state.history_durable = history.is_some();
-        state.history = history.unwrap_or_default();
-        state.history_revision += 1;
+        history.revision = state.history.revision + 1;
+        state.history = history;
         self.view_locked(&state)
     }
 
@@ -457,18 +564,22 @@ impl AppState {
                 candidate,
             });
             state.snapshot = None;
-            state.history.clear();
-            state.history_durable = false;
-            state.history_revision += 1;
+            state.history = HistoryCache {
+                revision: state.history.revision + 1,
+                ..HistoryCache::default()
+            };
             return Err(CommandError::new("connection_uncertain"));
         }
         state.manifest = ManifestState::Known(Box::new(candidate));
-        state.snapshot = Some(snapshot);
         if changed {
-            state.history.clear();
-            state.history_revision += 1;
-            self.persist_history(&mut state);
+            state.history = HistoryCache {
+                revision: state.history.revision + 1,
+                ..HistoryCache::default()
+            };
+            self.persist_history(&snapshot.identity, &mut state.history);
+            self.publish_history_checkpoint(&mut state.history);
         }
+        state.snapshot = Some(snapshot);
         Ok((self.view_locked(&state), changed))
     }
 
@@ -524,120 +635,141 @@ impl AppState {
         }
     }
 
-    /// Atomically admits the complete connection and, for deletes, verifies
-    /// that every ID belongs to the durable cache of that same connection.
-    pub fn admit(
+    /// Admits against the same snapshot and, for deletes, durable history, then
+    /// revokes restart trust before a request can change or refresh that cache.
+    pub fn begin_history_request(
         &self,
         expected: &ConnectionIdentity,
-        delete_ids: Option<&[String]>,
-    ) -> Result<(Arc<ConnectionSnapshot>, u64), CommandError> {
-        let state = self.active.lock().unwrap();
-        let snapshot = state
-            .snapshot
-            .as_ref()
-            .ok_or_else(|| CommandError::new("unauthorized"))?;
-        if &snapshot.identity != expected {
-            return Err(CommandError::new("stale_connection"));
-        }
-        if let Some(ids) = delete_ids {
-            if !state.history_durable {
-                return Err(CommandError::new("history_unavailable"));
+        kind: HistoryRequestKind<'_>,
+    ) -> Result<HistoryRequest<'_>, CommandError> {
+        let mut state = self.active.lock().unwrap();
+        let delete_ids = match kind {
+            HistoryRequestKind::Delete(ids) => Some(ids),
+            _ => None,
+        };
+        let snapshot = Arc::clone(state.admit(expected, delete_ids)?);
+        if state.history.pending == 0 {
+            let path = history_checkpoint_path(&self.history_path());
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
-            if !ids
-                .iter()
-                .all(|id| state.history.iter().any(|entry| &entry.id == id))
+            sync_parent(&path)?;
+        }
+        state.history.pending += 1;
+        Ok(HistoryRequest {
+            app: self,
+            snapshot,
+            revision: state.history.revision,
+            mutates_remote: !matches!(kind, HistoryRequestKind::Refresh),
+            finished: false,
+        })
+    }
+
+    fn finish_history_request(
+        &self,
+        request: &HistoryRequest<'_>,
+        update: Option<HistoryUpdate<'_>>,
+    ) -> Option<HistorySnapshot> {
+        let mut state = self.active.lock().unwrap();
+        if !request.matches(&state) {
+            return None;
+        }
+        let history = &mut state.history;
+        history.pending -= 1;
+        let identity = &request.snapshot.identity;
+        let publish = match update {
+            Some(HistoryUpdate::Refresh(entries))
+                if history.revision == request.revision
+                    && entries.iter().all(|entry| &entry.identity == identity) =>
             {
-                return Err(CommandError::new("stale_profile"));
+                let mut ids = HashSet::new();
+                history.entries = entries
+                    .into_iter()
+                    .filter(|entry| !entry.id.is_empty() && ids.insert(entry.id.clone()))
+                    .collect();
+                history.needs_refresh = false;
+                self.write_history_update(identity, history);
+                true
             }
+            Some(HistoryUpdate::Upload(entry)) if &entry.identity == identity => {
+                history.entries.retain(|row| row.id != entry.id);
+                history.entries.insert(0, entry);
+                history.entries.truncate(MAX_HISTORY);
+                self.write_history_update(identity, history);
+                true
+            }
+            Some(HistoryUpdate::Delete {
+                confirmed,
+                uncertain,
+            }) => {
+                // Only confirmed removals change the visible rows. An unknown
+                // remote outcome must not renew authority for the other IDs.
+                if uncertain {
+                    history.require_refresh();
+                }
+                if !confirmed.is_empty() {
+                    history
+                        .entries
+                        .retain(|entry| !confirmed.contains(&entry.id));
+                    self.write_history_update(identity, history);
+                }
+                true
+            }
+            _ => {
+                if request.mutates_remote {
+                    history.require_refresh();
+                }
+                false
+            }
+        };
+        // A concurrent refresh or completion cannot republish restart trust
+        // while another admitted request may still change the server or cache.
+        if history.pending == 0 {
+            self.publish_history_checkpoint(history);
         }
-        Ok((Arc::clone(snapshot), state.history_revision))
+        publish.then(|| HistorySnapshot {
+            entries: history.entries.clone(),
+            durable: history.checkpoint.is_some(),
+            revision: history.revision,
+        })
     }
 
-    pub fn is_current(&self, identity: &ConnectionIdentity) -> bool {
-        self.active.lock().unwrap().current(identity)
+    fn write_history_update(&self, identity: &ConnectionIdentity, history: &mut HistoryCache) {
+        history.revision += 1;
+        self.persist_history(identity, history);
     }
 
-    pub fn add_history(&self, entry: HistoryEntry) -> Option<HistorySnapshot> {
-        let mut state = self.active.lock().unwrap();
-        if !state.current(&entry.identity) {
-            return None;
-        }
-        state.history.retain(|row| row.id != entry.id);
-        state.history.insert(0, entry);
-        state.history.truncate(MAX_HISTORY);
-        self.finish_history(&mut state);
-        Some(Self::history_snapshot(&state))
-    }
-
-    pub fn replace_history(
-        &self,
-        identity: &ConnectionIdentity,
-        revision: u64,
-        entries: Vec<HistoryEntry>,
-    ) -> Option<HistorySnapshot> {
-        let mut state = self.active.lock().unwrap();
-        if !state.current(identity)
-            || state.history_revision != revision
-            || entries.iter().any(|entry| &entry.identity != identity)
-        {
-            return None;
-        }
-        let mut ids = HashSet::new();
-        state.history = entries
-            .into_iter()
-            .filter(|entry| !entry.id.is_empty() && ids.insert(entry.id.clone()))
-            .collect();
-        self.finish_history(&mut state);
-        Some(Self::history_snapshot(&state))
-    }
-
-    pub fn remove_history(
-        &self,
-        identity: &ConnectionIdentity,
-        ids: &[String],
-    ) -> Option<HistorySnapshot> {
-        let mut state = self.active.lock().unwrap();
-        if !state.current(identity) {
-            return None;
-        }
-        if !ids.is_empty() {
-            state.history.retain(|entry| !ids.contains(&entry.id));
-            self.finish_history(&mut state);
-        }
-        Some(Self::history_snapshot(&state))
-    }
-
-    fn history_snapshot(state: &ActiveState) -> HistorySnapshot {
-        HistorySnapshot {
-            entries: state.history.clone(),
-            durable: state.history_durable,
-            revision: state.history_revision,
-        }
-    }
-
-    fn finish_history(&self, state: &mut ActiveState) {
-        state.history_revision += 1;
-        self.persist_history(state);
-    }
-
-    fn persist_history(&self, state: &mut ActiveState) {
+    fn persist_history(&self, identity: &ConnectionIdentity, history: &mut HistoryCache) {
+        let checkpoint = uuid::Uuid::new_v4().to_string();
         let file = HistoryFile {
             format_version: 2,
-            identity: state.snapshot.as_ref().unwrap().identity.clone(),
-            entries: state.history.clone(),
+            identity: identity.clone(),
+            checkpoint: Some(checkpoint.clone()),
+            entries: history.entries.clone(),
         };
-        let path = self.history_path();
-        state.history_durable = PreparedFile::json(&path, &file)
+        history.checkpoint = None;
+        if PreparedFile::json(&self.history_path(), &file)
             .and_then(PreparedFile::replace)
-            .is_ok();
-        if !state.history_durable {
-            // A previous snapshot for the same identity may now be incorrect.
-            // Best effort eviction also prevents reusing that cache on restart.
-            // The result of the remote operation is independent of this error.
-            if fs::remove_file(&path).is_ok() {
-                let _ = sync_parent(&path);
-            }
+            .is_err()
+        {
             eprintln!("could not persist history; it is unavailable for deletion until refreshed");
+        } else if !history.needs_refresh {
+            history.checkpoint = Some(checkpoint);
+        }
+    }
+
+    fn publish_history_checkpoint(&self, history: &mut HistoryCache) {
+        if let Some(checkpoint) = &history.checkpoint {
+            let path = history_checkpoint_path(&self.history_path());
+            if PreparedFile::json(&path, checkpoint)
+                .and_then(PreparedFile::replace)
+                .is_err()
+            {
+                history.checkpoint = None;
+                eprintln!("could not commit the history checkpoint");
+            }
         }
     }
 
@@ -647,5 +779,13 @@ impl AppState {
 
     pub fn take_temporary(&self, path: &Path) -> bool {
         self.temporary_paths.lock().unwrap().remove(path)
+    }
+}
+
+impl HistoryCache {
+    fn require_refresh(&mut self) {
+        self.needs_refresh = true;
+        self.checkpoint = None;
+        self.revision += 1;
     }
 }
