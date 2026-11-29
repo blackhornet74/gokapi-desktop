@@ -1,6 +1,6 @@
 [package]
 name = "gokapi-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform desktop client for Gokapi file sharing"
 authors = ["Alessio Golini"]
 edition = "2021"

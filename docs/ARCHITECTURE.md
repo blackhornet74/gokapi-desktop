@@ -325,7 +325,7 @@ codes and local logs.
   targets; builds are unsigned by the OS vendor.
 - No automated integration environment with a live Gokapi server is included.
 - The current version fields (`package.json`, `Cargo.toml`, `tauri.conf.json`)
-  are still `0.1.0`; the changes after tag `v0.1.0` are unreleased.
+  are `0.1.1`; this release contains the post-`v0.1.0` fixes.
 
 ## 9. Known limitations and incomplete work
 
@@ -355,8 +355,8 @@ These are current limitations, not commitments to a roadmap.
     bootstrap/wizard transitions, stale sync/delete results and autostart
     failure; Rust store tests cover migration, restart, fallback and stale
     identity rejection.
-12. **No release has been published for the unreleased fixes.** `v0.1.0` is
-    the latest published tag; the current branch is ahead of it.
+12. **Release 0.1.1** contains these fixes; macOS persistence verification
+    remains an external validation item rather than a code limitation.
 
 ## 10. References
 

@@ -116,7 +116,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Release
 
-Push a tag such as `v0.1.0`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
+Push a tag such as `v0.1.1`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
 
 Required repository secrets:
 

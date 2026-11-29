@@ -592,12 +592,17 @@ fn history_from_older_v2_builds_stays_visible_offline_but_requires_a_refresh_for
 
     let reopened = dir.open();
     assert_eq!(reopened.view().history, vec![old.clone()]);
-    assert!(reopened.admit(&a, Some(&[old.id.clone()])).is_err());
+    assert!(reopened
+        .admit(&a, Some(std::slice::from_ref(&old.id)))
+        .is_err());
     let uploaded = row(&a, "new");
     let after_upload = reopened.add_history(uploaded.clone()).unwrap();
     assert_eq!(after_upload.entries, vec![uploaded.clone(), old.clone()]);
     assert!(!after_upload.durable);
-    assert!(dir.open().admit(&a, Some(&[old.id.clone()])).is_err());
+    assert!(dir
+        .open()
+        .admit(&a, Some(std::slice::from_ref(&old.id)))
+        .is_err());
 
     let result = reopened
         .replace_history(&a, after_upload.revision, vec![uploaded.clone()])
