@@ -1,5 +1,9 @@
 # Risoluzione dei rilievi dell’arbitrato — Gokapi Desktop
 
+**Stato corrente:** le regressioni A4 e A5 indicate in [`REVIEW_CLOSURE.md`](REVIEW_CLOSURE.md) sono state riprodotte e corrette. Le verifiche locali sono passate; A9 resta incompleto su macOS. I risultati iniziali in questa pagina sono storici; le nuove evidenze e la procedura macOS sono nella sezione [Intervento dopo la chiusura indipendente](#intervento-dopo-la-chiusura-indipendente).
+
+## Consegna iniziale
+
 **29 novembre 2026.** Correzioni implementate in `b4ad43a5de33247e87e6a43c96fef3385b32da0e` (`fix: make V2 connection recovery and history transitions coherent`). Le prove obbligatorie funzionali passano negli ambienti disponibili. Manca la verifica nativa delle primitive di persistenza su macOS, richiesta dall’arbitrato. Il lavoro è consegnato per la verifica indipendente.
 
 **Base Git:** `183315935d8ebdba9d9b43d52b7ab17da2343bf0`, branch `main`, sette commit avanti rispetto al riferimento locale `origin/main`. All’avvio non c’erano modifiche tracciate; `REVIEW.md`, `REVIEW_VALIDATION.md`, `REVIEW_ARBITRATION.md` e `REVIEW_FINAL_VALIDATION.md` erano già non tracciati. Tutti i rapporti precedenti, incluso `REVIEW_RESPONSE.md`, sono rimasti intatti. Questo rapporto è in un commit separato. Nessun push.
@@ -56,3 +60,81 @@ I test di interruzione riaprono i file ai confini del commit o iniettano errori;
 
 - **Bloccante per completare l’accettazione dell’arbitro:** eseguire sostituzione e riapertura delle primitive su macOS. I test Unix sono presenti, ma un esito Linux non costituisce una verifica macOS.
 - **Non bloccanti:** nessun altro difetto funzionale osservato nelle prove eseguite. La verifica indipendente e l’eventuale distribuzione restano distinte da questo intervento.
+
+## Intervento dopo la chiusura indipendente
+
+**29 novembre 2026.** Base: `578dd439ad34a13093e639ede27acaec5a9fba70`, branch `main` pulito per i file tracciati. Letto integralmente [`REVIEW_CLOSURE.md`](REVIEW_CLOSURE.md); rieseguiti gli harness del validatore con dati sintetici. Le correzioni riguardano solo A4 e A5. I rapporti precedenti sono intatti e i commit restano locali.
+
+### A4 — Una cache obsoleta non può riacquistare autorità al riavvio
+
+- **Riproduzione e causa.** Su NTFS, un handle con sola condivisione di lettura lasciava il vecchio `history-v2.json` leggibile ma ne impediva sostituzione e rimozione. Dopo una cancellazione confermata, la cache era invalidata in RAM; riaprendo `AppState`, il vecchio file dello stesso account tornava a mostrare la riga e ad ammetterne l’ID (`stale_row_visible=true`, `delete_admitted=true`). Il nuovo test di regressione ha fallito nello stesso punto su `578dd43`.
+- **Correzione.** `history-v2.checkpoint.json` prova quale snapshot di cache è stato scritto e verificato. Prima di ammettere refresh, upload o delete si revoca la prova su disco, sotto la stessa esclusione di identità e appartenenza degli ID. Se la revoca fallisce, il comando si ferma prima dell’HTTP. Con richieste concorrenti non si ripubblica la prova finché ne resta una pendente. Un errore di cache non annulla il successo remoto; un esito di mutazione incerto richiede un refresh. All’avvio uno snapshot con un ID di checkpoint viene ignorato se manca la prova corrispondente; una cache V2 di build precedenti, priva di ID, resta visibile in sola lettura fino a un refresh riuscito. Manifesto, slot delle credenziali e file legacy mantengono i loro ruoli e formati.
+- **Verifica.** Il test Windows mantiene intatti i byte obsoleti, constata che la riga non ricompare e l’ID non viene ammesso, poi conferma la ripresa dopo il refresh. Le prove aggiuntive verificano zero invii quando non si può revocare un checkpoint valido, nessuna riabilitazione dopo un sync mentre un delete è pendente, permanenza offline di una cache già verificata quando `View` è negato e nessuna promozione della vecchia cache tramite un solo upload. Riferimenti: [`state.rs`](src-tauri/src/state.rs#L640), [`state_tests.rs`](src-tauri/src/state_tests.rs#L524), [`commands.rs`](src-tauri/src/commands.rs#L768).
+
+### A5 — La copia di fallback deve riottenere l’ammissione
+
+- **Riproduzione e causa.** La copia automatica di A avviava il plugin. Dopo il commit di B e la comparsa del suo storico, il rifiuto del plugin causava una seconda scrittura, via `navigator.clipboard`, con il link di A (`fallback=1`, origine A, attiva B). I controlli del chiamante sopprimevano toast e notifiche, ma non coprivano il nuovo tentativo dentro `copyText`.
+- **Correzione.** [`copyText`](src/api.ts#L72) verifica lo stesso intento subito prima di ogni scrittura. [`App.tsx`](src/App.tsx#L341) passa il controllo sull’identità completa e sulla sequenza dell’azione, sia per la copia automatica sia per quella manuale. Se l’intento è scaduto il fallback non parte; se A è ancora attiva il fallback resta disponibile.
+- **Verifica.** I test React eseguono il vero `copyText`, simulando solo IPC e le due destinazioni degli appunti. Su `578dd43` fallivano entrambi i casi con rotazione (manuale e automatico); senza rotazione il controllo passava. Ora passano tutti e tre. L’harness browser sulla build di produzione osserva **zero** scritture di fallback dopo l’attivazione di B, nessun toast e nessuna notifica; il controllo con A attiva osserva una scrittura. Riferimento: [`App.test.tsx`](src/App.test.tsx#L358).
+
+### Evidenze prima e dopo
+
+| Prova | `578dd43` | Candidato `0b0a429` |
+| --- | --- | --- |
+| Rust Windows, regressione `a_locked_stale_history_file_cannot_authorize_delete_after_reopening` | Fallisce all’ammissione dopo riavvio. | Passa. Harness indipendente: **17 passati**, `stale_row_visible=false`, `delete_admitted=false`. Nessun HTTP. |
+| React, `npm test -- src/App.test.tsx -t 'checks the connection at'` | **2 falliti, 1 passato**. | **3 passati**, inclusi nella suite completa. |
+| Harness browser del validatore, Chrome headless su loopback con IPC simulato | **6 passati, 1 fallito** (fallback dopo il cambio). | **7 passati**: fallback bloccato sotto B e ancora disponibile sotto A, bootstrap e wizard, bulk IT/EN, commit rifiutato senza autostart. |
+| Suite di progetto, Windows 11 x64 | 30 Rust e 43 frontend nella chiusura. | **35 Rust** con `cargo test --locked --manifest-path src-tauri/Cargo.toml --offline`; **46 frontend** in 8 file con `npm test`. `cargo fmt -- --check`, `npm run build` e build Tauri debug Windows senza bundle riusciti. |
+| Primitive e fallback su Linux (Ubuntu 26.04/WSL2, ext4) | 16 test nella chiusura. | **17 passati** nell’harness con i moduli Rust del candidato. Secret Service assente e non attivabile sul bus D-Bus privato; nessun uso del keyring personale. |
+
+**Stato per criterio:** A4 e A5 verificati nelle prove appena descritte. Le suite complete e gli smoke di regressione confermano i percorsi già superati di A1, A2, A3, A6, A7 e A8. A9 resta **incompleto**: confermate Windows e Linux, manca macOS. Questi sono gli esiti dell’intervento, da sottoporre a verifica indipendente.
+
+**Commit delle correzioni:**
+
+- `72c7d09171c2b847990d803065b427897db66a8a` — A4: `src-tauri/src/{state,state_tests,commands}.rs`, `README.md`, `docs/ARCHITECTURE.md`.
+- `0b0a429c5912c2183500642e69fb902660ccb4f8` — A5: `src/{api.ts,App.tsx,App.test.tsx}`; candidato contenente entrambe le correzioni.
+
+### Procedura A9 — macOS nativo
+
+**Non eseguita:** l’ambiente disponibile è Windows con WSL2, senza macOS. Eseguire da una copia Git contenente il candidato su macOS **Apple Silicon**, con shell e toolchain native, un volume locale (APFS), Xcode Command Line Tools, Node.js 22.12+ e Rust compatibile con il `Cargo.lock` (`rust-version` del progetto: 1.90). I test usano directory temporanee, fixture sintetiche e uno store simulato; non avviano l’app, non accedono al Portachiavi personale e non chiamano Gokapi.
+
+```bash
+set -euo pipefail
+test "$(uname -s)" = Darwin
+test "$(uname -m)" = arm64
+xcrun --find clang
+repo="$(git rev-parse --show-toplevel)"
+candidate=0b0a429c5912c2183500642e69fb902660ccb4f8
+umask 077
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/gokapi-a9.XXXXXX")"
+mkdir "$scratch/source" "$scratch/test-data"
+git -C "$repo" archive --format=tar "$candidate" | tar -xf - -C "$scratch/source"
+cd "$scratch/source"
+export TMPDIR="$scratch/test-data"
+printf 'Log: %s\n' "$scratch/a9.log"
+
+{
+  printf 'Commit: %s\n' "$candidate"
+  sw_vers
+  uname -m
+  rustc -vV
+  node --version
+  diskutil info "$(df -P "$scratch" | awk 'NR == 2 { print $1 }')" |
+    grep 'File System Personality'
+  npm ci --no-audit --no-fund
+  npm run build
+
+  for selector in \
+    atomic_file::tests \
+    credentials::tests::writes_and_rereads_a_file_record_exactly \
+    state::tests::after_replacement_reopen_reads_new_pair_and_bootstrap_resolves_uncertainty \
+    commands::tests::refresh_cannot_restore_restart_trust_while_a_delete_is_pending
+  do
+    cargo test --locked --manifest-path src-tauri/Cargo.toml --lib \
+      "$selector" -- --test-threads=1
+  done
+} >"$scratch/a9.log" 2>&1
+cat "$scratch/a9.log"
+```
+
+**Esito atteso:** 2 test per `atomic_file::tests` (incluso `0600` alla creazione e sostituzione di una destinazione esistente), 1 per la rilettura del record da file, 1 che riapre lo stato ai confini della sostituzione del manifesto nei due store simulati e 1 che riapre la cache nei passaggi del checkpoint. Registrare SHA, versione di macOS, architettura, filesystem e il riepilogo di ciascun test nel risultato della verifica. Un filtro che esegue zero test non vale come prova.
