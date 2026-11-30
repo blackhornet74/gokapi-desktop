@@ -415,6 +415,14 @@ impl AppState {
         self.view_locked(&self.active.lock().unwrap())
     }
 
+    pub fn current_snapshot(
+        &self,
+        expected: &ConnectionIdentity,
+    ) -> Result<Arc<ConnectionSnapshot>, CommandError> {
+        let state = self.active.lock().unwrap();
+        Ok(Arc::clone(state.admit(expected, None)?))
+    }
+
     pub fn bootstrap(&self) -> (ConnectionView, bool) {
         let view = self.view();
         if view.connection_suspended {

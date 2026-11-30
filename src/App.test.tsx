@@ -20,6 +20,8 @@ const api = vi.hoisted(() => {
     deleteRemote: vi.fn(),
     deleteRemoteMany: vi.fn(),
     pasteImage: vi.fn(),
+    pasteText: vi.fn(),
+    pollDownloads: vi.fn(),
     prepareArchive: vi.fn(),
     errorCode: (error: { code?: string }) => error?.code ?? "unknown",
   };
@@ -129,9 +131,12 @@ async function saveSettings(rotate = true) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  window.localStorage.clear();
+  delete document.documentElement.dataset.theme;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   api.bootstrap.mockResolvedValue(boot);
   api.syncHistory.mockImplementation(async (identity) => identity.connectionRevision === a.connectionRevision ? historyA : historyB);
+  api.pollDownloads.mockResolvedValue({ events: [], cursor: 1 });
   api.saveConnection.mockResolvedValue(newConnection);
   plugin.isEnabled.mockResolvedValue(false);
   vi.stubGlobal("confirm", vi.fn(() => true));
@@ -143,6 +148,9 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.useRealTimers();
+  window.localStorage.clear();
+  delete document.documentElement.dataset.theme;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -302,6 +310,29 @@ describe("transition and history intent", () => {
     expect(api.uploadFile).not.toHaveBeenCalled();
   });
 
+  it("enqueues pasted text as a temporary file", async () => {
+    api.pasteText.mockResolvedValue({ path: "clipboard.txt", name: "clipboard.txt" });
+    api.uploadFile.mockResolvedValue({
+      ...historyA,
+      entry: { ...first, name: "clipboard.txt" },
+    });
+    await mount();
+    await click("Paste text");
+    expect(api.uploadFile).toHaveBeenCalledTimes(1);
+    expect(api.uploadFile.mock.calls[0][0]).toMatchObject({
+      path: "clipboard.txt",
+      name: "clipboard.txt",
+      temporary: true,
+    });
+  });
+
+  it("reports an empty clipboard when there is no text", async () => {
+    api.pasteText.mockResolvedValue(null);
+    await mount();
+    await click("Paste text");
+    expect(text()).toContain("The clipboard does not contain text.");
+  });
+
   it("invalidates queued A jobs and lets B upload before the old job finishes", async () => {
     const oldUpload = pending<UploadResult>();
     api.uploadFile.mockReturnValueOnce(oldUpload.promise)
@@ -438,5 +469,56 @@ describe("autostart and updates", () => {
     await click("Check for updates");
     expect(plugin.check).toHaveBeenCalledTimes(1);
     expect(api.saveConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("appearance", () => {
+  it("applies and persists the selected theme without saving the connection", async () => {
+    await mount();
+    await click("Settings");
+    const dialog = container.querySelector("[role=dialog]")!;
+    const theme = [...dialog.querySelectorAll("select")].find((select) =>
+      [...select.options].some((option) => option.value === "system"),
+    )!;
+    await act(async () => {
+      theme.value = "light";
+      theme.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(window.localStorage.getItem("gokapi.theme")).toBe("light");
+    expect(api.saveConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("download alerts", () => {
+  it("notifies the first download with the client address", async () => {
+    vi.useFakeTimers();
+    plugin.permission.mockResolvedValue(true);
+    api.pollDownloads.mockImplementation(async (_identity, after) =>
+      after === 0
+        ? { events: [], cursor: 100 }
+        : {
+            events: [
+              {
+                id: first.id,
+                name: first.name,
+                ip: "203.0.113.7",
+                downloadedAt: 101,
+              },
+            ],
+            cursor: 101,
+          },
+    );
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(plugin.notify).toHaveBeenCalledWith({
+      title: "File downloaded",
+      body: "only-a.pdf — from 203.0.113.7",
+    });
   });
 });

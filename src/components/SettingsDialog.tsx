@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isEnabled } from "@tauri-apps/plugin-autostart";
 
 import * as api from "../api";
+import { useDialogFocus } from "../dialogFocus";
 import { clampUploadLimit } from "../numbers";
+import { changeTheme, loadTheme, type ThemePreference } from "../theme";
 import { isInsecureHttp, sameServerUrl } from "../url";
 import type { Bootstrap, Language, Settings } from "../types";
 
@@ -26,10 +28,16 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
     boot.settings.language === "it" ? "it" : "en",
   );
   const [refreshSeconds, setRefreshSeconds] = useState(boot.settings.refreshSeconds ?? 60);
+  const [theme, setTheme] = useState<ThemePreference>(loadTheme);
   const [apiKey, setApiKey] = useState("");
   const [autostart, setAutostart] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(modalRef, () => {
+    if (!busy) onClose();
+  });
 
   useEffect(() => {
     if (!api.isDesktop) return;
@@ -77,11 +85,30 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
     }
   }
 
+  const keyInvalid =
+    error === t("errors.key_required") ||
+    error === t("errors.unauthorized") ||
+    error === t("errors.forbidden");
+  const urlInvalid = error === t("errors.invalid_url");
+
+  function selectTheme(value: string) {
+    if (value !== "system" && value !== "light" && value !== "dark") return;
+    setTheme(value);
+    changeTheme(value);
+  }
+
   return (
-    <div className="overlay" role="dialog" aria-modal="true">
-      <div className="modal">
+    <div className="overlay">
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        ref={modalRef}
+        tabIndex={-1}
+      >
         <div className="panel-head">
-          <h2>{t("settings")}</h2>
+          <h2 id="settings-title">{t("settings")}</h2>
           <button className="small" onClick={onClose} disabled={busy}>
             {t("close")}
           </button>
@@ -94,6 +121,8 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
             type="url"
             value={serverUrl}
             onChange={(event) => setServerUrl(event.target.value)}
+            aria-invalid={urlInvalid || undefined}
+            aria-describedby={error ? "settings-error" : undefined}
           />
           {isInsecureHttp(serverUrl) && (
             <span className="hint sync-warning">{t("httpWarning")}</span>
@@ -106,6 +135,8 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
             placeholder={boot.keyPresent ? "••••••••" : t("keyMissing")}
+            aria-invalid={keyInvalid || undefined}
+            aria-describedby={error ? "settings-error" : undefined}
           />
           <span className="hint">
             {boot.keyPresent
@@ -127,6 +158,7 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
               value={days}
               onChange={(event) => setDays(clampUploadLimit(event.target.value))}
             />
+            <span className="hint">{days === 0 ? t("noExpiry") : t("daysUnit")}</span>
           </label>
           <label>
             {t("downloads")}
@@ -137,6 +169,7 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
               value={downloads}
               onChange={(event) => setDownloads(clampUploadLimit(event.target.value))}
             />
+            <span className="hint">{t("zeroUnlimited")}</span>
           </label>
         </div>
 
@@ -179,10 +212,21 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
           </span>
         </label>
 
+        <h3>{t("appearance")}</h3>
+        <label>
+          {t("theme")}
+          <select value={theme} onChange={(event) => selectTheme(event.target.value)}>
+            <option value="system">{t("themeSystem")}</option>
+            <option value="light">{t("themeLight")}</option>
+            <option value="dark">{t("themeDark")}</option>
+          </select>
+          <span className="hint">{t("themeHint")}</span>
+        </label>
+
         <h3>{t("updates")}</h3>
         <p className="muted small">{t("version", { version: boot.version })}</p>
 
-        {error && <div className="notice error">{error}</div>}
+        {error && <div className="notice error" id="settings-error" role="alert">{error}</div>}
 
         <div className="row end">
           <button onClick={() => void checkUpdates()} disabled={busy}>

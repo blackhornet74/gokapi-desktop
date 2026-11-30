@@ -12,7 +12,7 @@ export default function UpdateBanner({ status, t, onInstall, onDismiss }: Props)
 
   if (status.kind === "available") {
     return (
-      <div className="banner">
+      <div className="banner" role="status">
         <div>
           <strong>{t("updateAvailable", { version: status.version })}</strong>
           {status.notes && <p className="muted small clamp">{status.notes}</p>}
@@ -31,7 +31,7 @@ export default function UpdateBanner({ status, t, onInstall, onDismiss }: Props)
 
   if (status.kind === "downloading") {
     return (
-      <div className="banner">
+      <div className="banner" role="status">
         <span>{t("downloading")}</span>
         <span className="spinner" aria-hidden="true" />
       </div>
@@ -40,7 +40,7 @@ export default function UpdateBanner({ status, t, onInstall, onDismiss }: Props)
 
   if (status.kind === "ready") {
     return (
-      <div className="banner">
+      <div className="banner" role="status">
         <span>{t("restarting")}</span>
         <span className="spinner" aria-hidden="true" />
       </div>
@@ -48,7 +48,7 @@ export default function UpdateBanner({ status, t, onInstall, onDismiss }: Props)
   }
 
   return (
-    <div className="banner error">
+    <div className="banner error" role="alert">
       <span>{status.message}</span>
       <button className="small" onClick={onDismiss}>
         {t("close")}

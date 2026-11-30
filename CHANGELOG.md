@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-11-30
+
+### Added
+
+- Appearance selection in Settings: follow the system, or force the light or dark theme
+- Paste clipboard text as a `.txt` file
+- Native notification on the first download of a shared file, including the client IP when the server logs it
+
+### Changed
+
+- Reviewed the main window for hierarchy, contrast, typography and keyboard accessibility: visible units, stronger control borders, a clickable drop zone, grouped paste actions, focus-managed dialogs, live queue status and actionable empty states
+
 ## [0.1.1] - 2026-11-29
 
 ### Added

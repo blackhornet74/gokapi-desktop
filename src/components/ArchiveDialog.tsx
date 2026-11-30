@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+
+import { useDialogFocus } from "../dialogFocus";
 
 interface Props {
   names: string[];
@@ -21,11 +23,23 @@ export default function ArchiveDialog({
 }: Props) {
   const [name, setName] = useState(suggestedName);
   const preview = names.slice(0, 4);
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useDialogFocus(modalRef, () => {
+    if (!busy) onCancel();
+  });
 
   return (
-    <div className="overlay" role="dialog" aria-modal="true">
-      <div className="modal archive-modal">
-        <h2>{t("archiveTitle", { count: names.length })}</h2>
+    <div className="overlay">
+      <div
+        className="modal archive-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="archive-title"
+        ref={modalRef}
+        tabIndex={-1}
+      >
+        <h2 id="archive-title">{t("archiveTitle", { count: names.length })}</h2>
         <p>{t("archiveBody")}</p>
         <p className="muted small">{t("archiveHint")}</p>
         <ul className="archive-names">

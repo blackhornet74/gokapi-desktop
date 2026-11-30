@@ -8,6 +8,7 @@ import type {
   CommandError,
   ConnectionIdentity,
   DeleteResult,
+  DownloadPoll,
   HistoryEntry,
   PickedImage,
   SaveConnectionResult,
@@ -249,9 +250,22 @@ export async function syncHistory(identity: ConnectionIdentity): Promise<SyncRes
   };
 }
 
+export async function pollDownloads(
+  identity: ConnectionIdentity,
+  after: number,
+): Promise<DownloadPoll> {
+  if (isDesktop) return invoke<DownloadPoll>("poll_downloads", { identity, after });
+  return { events: [], cursor: Math.floor(Date.now() / 1000) };
+}
+
 export async function pasteImage(): Promise<PickedImage | null> {
   if (isDesktop) return invoke<PickedImage | null>("paste_image");
   return { path: "/tmp/clipboard-demo.png", name: "clipboard-demo.png" };
+}
+
+export async function pasteText(): Promise<PickedImage | null> {
+  if (isDesktop) return invoke<PickedImage | null>("paste_text");
+  return { path: "/tmp/clipboard-demo.txt", name: "clipboard-demo.txt" };
 }
 
 export async function prepareArchive(paths: string[], name?: string): Promise<PickedImage> {

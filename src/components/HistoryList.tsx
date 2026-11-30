@@ -12,6 +12,7 @@ interface Props {
   onDelete: (entry: HistoryEntry) => void;
   onBulkDelete: (entries: HistoryEntry[]) => void;
   onRefresh: () => void;
+  onAddFiles: () => void;
   syncing: boolean;
   logsAvailable: boolean;
   syncWarning: string | null;
@@ -32,6 +33,7 @@ export default function HistoryList({
   onDelete,
   onBulkDelete,
   onRefresh,
+  onAddFiles,
   syncing,
   logsAvailable,
   syncWarning,
@@ -65,13 +67,18 @@ export default function HistoryList({
         <h2>{t("historyTitle")}</h2>
         <div className="row tight">
           <span className="count">{entries.length}</span>
-          <button className="link small" onClick={onRefresh} disabled={syncing || transitioning}>
+          <button
+            className="link small"
+            onClick={onRefresh}
+            disabled={syncing || transitioning}
+            aria-keyshortcuts="F5 Control+R"
+          >
             {syncing ? t("syncing") : t("refresh")}
           </button>
         </div>
       </div>
 
-      {syncWarning && <p className="hint sync-warning">{t(syncWarning)}</p>}
+      {syncWarning && <p className="hint sync-warning" role="status">{t(syncWarning)}</p>}
       {!deleteEnabled && !transitioning && entries.length > 0 && (
         <p className="hint sync-warning">{t("errors.history_unavailable")}</p>
       )}
@@ -107,7 +114,12 @@ export default function HistoryList({
       )}
 
       {entries.length === 0 ? (
-        <p className="muted">{t("historyEmpty")}</p>
+        <div className="history-empty">
+          <p className="muted">{t("historyEmpty")}</p>
+          <button className="link small" onClick={onAddFiles}>
+            {t("chooseFiles")}
+          </button>
+        </div>
       ) : (
         <ul className="history">
           {entries.map((entry) => {
@@ -130,14 +142,16 @@ export default function HistoryList({
               expiry === "soon" ? "expiry-soon" : expiry === "expired" ? "expiry-expired" : "";
             return (
               <li key={entry.id} className={selected.has(entry.id) ? "selected" : ""}>
-                <input
-                  type="checkbox"
-                  className="history-check"
-                  checked={selected.has(entry.id)}
-                  disabled={!deleteEnabled}
-                  onChange={() => setSelected((current) => toggleSelection(current, entry.id))}
-                  aria-label={t("selectFile", { name: entry.name })}
-                />
+                <label className="history-check-hit">
+                  <input
+                    type="checkbox"
+                    className="history-check"
+                    checked={selected.has(entry.id)}
+                    disabled={!deleteEnabled}
+                    onChange={() => setSelected((current) => toggleSelection(current, entry.id))}
+                    aria-label={t("selectFile", { name: entry.name })}
+                  />
+                </label>
                 <div className="history-body">
                   <div className="history-line">
                     <span className="history-name" title={entry.name}>

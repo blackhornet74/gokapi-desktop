@@ -142,13 +142,13 @@ export default function Wizard({
             </label>
 
             {info && (
-              <div className={`notice ${info.e2e ? "warn" : "ok"}`}>
+              <div className={`notice ${info.e2e ? "warn" : "ok"}`} role="status">
                 <strong>{t("verified")}</strong>
                 <div>{t("serverLimits", { size: formatBytes(info.maxFileSizeMb * 1024 * 1024) })}</div>
                 {info.e2e && <div>{t("e2eWarning")}</div>}
               </div>
             )}
-            {error && <div className="notice error">{error}</div>}
+            {error && <div className="notice error" role="alert">{error}</div>}
 
             <div className="row">
               {onRetry && <button onClick={onRetry} disabled={busy}>{t("retry")}</button>}
@@ -178,6 +178,7 @@ export default function Wizard({
                   value={days}
                   onChange={(event) => setDays(clampUploadLimit(event.target.value))}
                 />
+                <span className="hint">{days === 0 ? t("noExpiry") : t("daysUnit")}</span>
               </label>
               <label>
                 {t("downloads")}
@@ -188,6 +189,7 @@ export default function Wizard({
                   value={downloads}
                   onChange={(event) => setDownloads(clampUploadLimit(event.target.value))}
                 />
+                <span className="hint">{t("zeroUnlimited")}</span>
               </label>
             </div>
             <label className="check">
@@ -201,7 +203,7 @@ export default function Wizard({
                 <span className="hint">{t("autostartHint")}</span>
               </span>
             </label>
-            {error && <div className="notice error">{error}</div>}
+            {error && <div className="notice error" role="alert">{error}</div>}
             <div className="row">
               <button onClick={() => setStep(1)} disabled={busy}>
                 {t("back")}

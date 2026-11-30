@@ -325,7 +325,7 @@ codes and local logs.
   targets; builds are unsigned by the OS vendor.
 - No automated integration environment with a live Gokapi server is included.
 - The current version fields (`package.json`, `Cargo.toml`, `tauri.conf.json`)
-  are `0.1.1`; this release contains the post-`v0.1.0` fixes.
+  are `0.1.2`; this release contains the post-`v0.1.0` fixes.
 
 ## 9. Known limitations and incomplete work
 
@@ -355,7 +355,7 @@ These are current limitations, not commitments to a roadmap.
     bootstrap/wizard transitions, stale sync/delete results and autostart
     failure; Rust store tests cover migration, restart, fallback and stale
     identity rejection.
-12. **Release 0.1.1** contains these fixes; native macOS persistence
+12. **Release 0.1.1 and later** contain these fixes; native macOS persistence
     verification (A9) passed on Apple Silicon on 2026-11-29 and is recorded in
     `REVIEW_RESOLUTION.md`.
 

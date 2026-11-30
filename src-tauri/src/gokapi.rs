@@ -383,11 +383,29 @@ struct ListedFile {
 struct LogsResponse {
     #[serde(rename = "logEntries")]
     entries: String,
+    #[serde(default)]
+    timestamp: i64,
 }
 
 fn parse_file_list(body: &str) -> Result<Vec<ListedFile>, serde_json::Error> {
     Ok(serde_json::from_str::<Option<Vec<ListedFile>>>(body)?.unwrap_or_default())
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadEvent {
+    pub id: String,
+    pub name: String,
+    pub ip: Option<String>,
+    pub downloaded_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPoll {
+    pub events: Vec<DownloadEvent>,
+    pub cursor: i64,
+}
+
 pub struct ServerHistory {
     pub entries: Vec<HistoryEntry>,
     pub logs_available: bool,
@@ -495,6 +513,17 @@ async fn fetch_last_downloads(
 
 fn parse_last_downloads(logs: &str) -> HashMap<String, i64> {
     let mut result: HashMap<String, i64> = HashMap::new();
+    for event in parse_download_events(logs) {
+        result
+            .entry(event.id)
+            .and_modify(|current| *current = (*current).max(event.downloaded_at))
+            .or_insert(event.downloaded_at);
+    }
+    result
+}
+
+fn parse_download_events(logs: &str) -> Vec<DownloadEvent> {
+    let mut events = Vec::new();
     for line in logs.lines() {
         let Some((stamp, rest)) = line.split_once("   [download] ") else {
             continue;
@@ -515,17 +544,68 @@ fn parse_last_downloads(logs: &str) -> HashMap<String, i64> {
         if id.is_empty() {
             continue;
         }
-        let seconds = date.and_utc().timestamp();
-        result
-            .entry(id.to_string())
-            .and_modify(|current| {
-                if seconds > *current {
-                    *current = seconds;
-                }
-            })
-            .or_insert(seconds);
+        let prefix = &rest[..position];
+        let (name, ip) = match prefix.rfind(", IP ") {
+            Some(ip_position) => {
+                let ip = prefix[ip_position + 5..].trim();
+                (
+                    prefix[..ip_position].trim().to_string(),
+                    (!ip.is_empty()).then(|| ip.to_string()),
+                )
+            }
+            None => (prefix.trim().to_string(), None),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        events.push(DownloadEvent {
+            id: id.to_string(),
+            name,
+            ip,
+            downloaded_at: date.and_utc().timestamp(),
+        });
     }
-    result
+    events.sort_by_key(|event| event.downloaded_at);
+    events
+}
+
+pub async fn fetch_download_events(
+    server: &Url,
+    key: &str,
+    after: i64,
+) -> Result<DownloadPoll, CommandError> {
+    let endpoint = server
+        .join("api/logs/get")
+        .map_err(|_| CommandError::new("invalid_url"))?;
+    let response = client(Duration::from_secs(30))?
+        .get(endpoint)
+        .header("apikey", key)
+        .header("timestamp", after.to_string())
+        .send()
+        .await
+        .map_err(map_reqwest)?;
+    let status = response.status();
+    let body = response.text().await.map_err(map_reqwest)?;
+    if !status.is_success() {
+        return Err(map_status(status, &body));
+    }
+    let parsed: LogsResponse = serde_json::from_str(&body)?;
+    let events = if after <= 0 {
+        // The first poll only establishes a cursor; historical downloads must
+        // not trigger notifications.
+        Vec::new()
+    } else {
+        parse_download_events(&parsed.entries)
+            .into_iter()
+            .filter(|event| event.downloaded_at >= after)
+            .collect()
+    };
+    let cursor = if parsed.timestamp > 0 {
+        parsed.timestamp
+    } else {
+        chrono::Utc::now().timestamp()
+    };
+    Ok(DownloadPoll { events, cursor })
 }
 
 #[cfg(test)]
@@ -573,7 +653,7 @@ mod tests {
     fn parses_the_last_download_for_each_file() {
         let logs =
             "Fri, 27 Nov 2026 10:00:00 UTC   [download] first.zip, ID abc123, Useragent one\n\
-Sat, 28 Nov 2026 09:30:00 UTC   [download] first.zip, ID abc123, Useragent two\n\
+Sat, 28 Nov 2026 09:30:00 UTC   [download] first.zip, IP 203.0.113.7, ID abc123, Useragent two\n\
 Fri, 27 Nov 2026 12:00:00 UTC   [download] second.zip, ID def456, Useragent three\n\
 Fri, 27 Nov 2026 12:00:00 UTC   [upload] third.zip, ID ghi789, uploaded by someone\n";
         let parsed = parse_last_downloads(logs);
@@ -592,6 +672,21 @@ Fri, 27 Nov 2026 12:00:00 UTC   [upload] third.zip, ID ghi789, uploaded by someo
         assert_eq!(parsed.get("abc123"), Some(&latest));
         assert_eq!(parsed.get("def456"), Some(&other));
         assert!(!parsed.contains_key("ghi789"));
+    }
+
+    #[test]
+    fn parses_download_events_with_and_without_ip() {
+        let logs = "Fri, 27 Nov 2026 10:00:00 UTC   [download] report, final.pdf, IP 203.0.113.7, ID abc123, Useragent one\n\
+Sat, 28 Nov 2026 09:30:00 UTC   [download] second.zip, ID def456, Useragent two\n";
+        let events = parse_download_events(logs);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].name, "report, final.pdf");
+        assert_eq!(events[0].ip.as_deref(), Some("203.0.113.7"));
+        assert_eq!(events[0].id, "abc123");
+        assert_eq!(events[1].name, "second.zip");
+        assert_eq!(events[1].ip, None);
+        assert_eq!(events[1].id, "def456");
+        assert!(events[0].downloaded_at < events[1].downloaded_at);
     }
 
     #[test]

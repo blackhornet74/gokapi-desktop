@@ -11,12 +11,14 @@ import { translate } from "./i18n";
 import { filterActivePaths } from "./dedupe";
 import { suggestArchiveName } from "./archive";
 import { connectionIdentity, currentHistory, sameIdentity } from "./history";
+import { firstDownloadAlerts } from "./downloads";
 import { clampUploadLimit } from "./numbers";
 import { sameServerUrl } from "./url";
 import type {
   Bootstrap,
   ConnectionIdentity,
   DeleteResult,
+  DownloadEvent,
   HistoryEntry,
   Language,
   ProgressEvent,
@@ -54,6 +56,8 @@ function holdActions() {
   return { done, release };
 }
 
+const DOWNLOAD_POLL_MS = 30_000;
+
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -82,6 +86,9 @@ export default function App() {
   const syncInFlight = useRef<symbol | null>(null);
   const syncQueued = useRef(false);
   const historyRevision = useRef(0);
+  const historyRef = useRef<HistoryEntry[]>([]);
+  const notifiedDownloads = useRef<Set<string>>(new Set());
+  const downloadEligibility = useRef<Map<string, boolean>>(new Map());
   const bootRef = useRef<Bootstrap | null>(null);
   const loadSequence = useRef(0);
   const awaitingBootstrap = useRef<ReturnType<typeof holdActions> | null>(null);
@@ -114,6 +121,12 @@ export default function App() {
         result.historyRevision === null || result.historyRevision < historyRevision.current ||
         result.history.some((row) => !sameIdentity(row, identity))) return false;
     historyRevision.current = result.historyRevision;
+    historyRef.current = result.history;
+    for (const entry of result.history) {
+      if (!downloadEligibility.current.has(entry.id)) {
+        downloadEligibility.current.set(entry.id, (entry.downloads ?? 0) === 0);
+      }
+    }
     setHistory(result.history);
     setHistoryDurable(result.historyDurable === true);
     return true;
@@ -169,9 +182,13 @@ export default function App() {
     const changed = !sameIdentity(previous, connectionIdentity(data));
     bootRef.current = data;
     setBoot(data);
-    setHistory(currentHistory(data.history, connectionIdentity(data)));
+    const nextHistory = currentHistory(data.history, connectionIdentity(data));
+    historyRef.current = nextHistory;
+    setHistory(nextHistory);
     setHistoryDurable(data.historyDurable);
     if (changed) {
+      downloadEligibility.current.clear();
+      notifiedDownloads.current.clear();
       setLogsAvailable(true);
       setSyncWarning(null);
       if (previous) {
@@ -185,6 +202,11 @@ export default function App() {
         setQueue([...queueRef.current]);
         setArchivePrompt(null);
         setPassword("");
+      }
+    }
+    for (const entry of nextHistory) {
+      if (!downloadEligibility.current.has(entry.id)) {
+        downloadEligibility.current.set(entry.id, (entry.downloads ?? 0) === 0);
       }
     }
     historyRevision.current = data.historyRevision;
@@ -268,6 +290,84 @@ export default function App() {
       /* notifications are optional */
     }
   }, [isCurrent, language]);
+
+  const notifyDownload = useCallback(async (event: DownloadEvent, identity: ConnectionIdentity) => {
+    if (!api.isDesktop || !isCurrent(identity)) return;
+    try {
+      let granted = await isPermissionGranted();
+      if (!isCurrent(identity)) return;
+      if (!granted) granted = (await requestPermission()) === "granted";
+      if (!granted || !isCurrent(identity)) return;
+      const ip = event.ip?.trim();
+      await sendNotification({
+        title: translate(language, "notifyDownloadTitle"),
+        body: translate(language, ip ? "notifyDownloadBody" : "notifyDownloadNoIp", {
+          name: event.name,
+          ip: ip ?? "",
+        }),
+      });
+    } catch {
+      /* notifications are optional */
+    }
+  }, [isCurrent, language]);
+
+  useEffect(() => {
+    if (!api.isDesktop || !boot?.keyPresent || !boot.settings.serverUrl) return;
+    const identity = connectionIdentity(boot);
+    if (!identity) return;
+    const currentIdentity: ConnectionIdentity = identity;
+    let cancelled = false;
+    let timer: number | undefined;
+    let cursor: number | null = null;
+    let warned = false;
+
+    function schedule() {
+      if (!cancelled) timer = window.setTimeout(() => void poll(), DOWNLOAD_POLL_MS);
+    }
+
+    async function poll() {
+      if (cancelled || !isCurrent(currentIdentity)) return;
+      try {
+        const result = await api.pollDownloads(currentIdentity, cursor ?? 0);
+        if (cancelled || !isCurrent(currentIdentity)) return;
+        if (cursor === null) {
+          // The first response only establishes the server-side cursor;
+          // downloads that happened before the app started are not new.
+          cursor = result.cursor > 0 ? result.cursor : Math.floor(Date.now() / 1000);
+        } else {
+          cursor = Math.max(cursor, result.cursor);
+          const alerts = firstDownloadAlerts(
+            historyRef.current,
+            downloadEligibility.current,
+            result.events,
+            notifiedDownloads.current,
+          );
+          for (const event of alerts) {
+            if (!isCurrent(currentIdentity)) return;
+            await notifyDownload(event, currentIdentity);
+          }
+        }
+        schedule();
+      } catch (error) {
+        if (cancelled || !isCurrent(currentIdentity)) return;
+        const code = api.errorCode(error);
+        if (code === "unauthorized" || code === "forbidden") {
+          if (!warned) {
+            warned = true;
+            showToast(t("downloadAlertsPermission"));
+          }
+          return;
+        }
+        schedule();
+      }
+    }
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [boot, isCurrent, notifyDownload, showToast, t]);
 
   const runQueue = useCallback(async () => {
     if (runningRef.current || !actionIdentity()) return;
@@ -512,6 +612,54 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actionIdentity, isCurrent, requestUploadFor, days, downloads, password, showToast, t]);
+
+  const pasteTextFromClipboard = useCallback(async () => {
+    const identity = actionIdentity();
+    if (!identity) return;
+    const sequence = actionSequence.current;
+    try {
+      const text = await api.pasteText();
+      if (!text) {
+        if (isCurrent(identity, sequence)) showToast(t("pasteTextEmpty"));
+        return;
+      }
+      requestUploadFor(
+        [{ path: text.path, name: text.name, temporary: true }],
+        currentOptions(),
+        identity,
+        sequence,
+      );
+    } catch (error) {
+      if (!isCurrent(identity, sequence)) return;
+      const code = api.errorCode(error);
+      showToast(t(code === "clipboard_too_large" ? "pasteTextTooLarge" : "pasteTextFailed"));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionIdentity, isCurrent, requestUploadFor, days, downloads, password, showToast, t]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      const busy = settingsOpen || archivePrompt || wizard || transitioning || !boot?.keyPresent;
+      if (event.key === "F5" || (mod && key === "r")) {
+        event.preventDefault();
+        if (!event.repeat && !busy) void refreshHistory(true);
+        return;
+      }
+      if (mod && key === "o") {
+        event.preventDefault();
+        if (!event.repeat && !busy) void pickFiles();
+        return;
+      }
+      if (mod && event.key === ",") {
+        event.preventDefault();
+        if (!event.repeat && !busy) setSettingsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [archivePrompt, boot, pickFiles, refreshHistory, settingsOpen, transitioning, wizard]);
 
   const cancelAll = useCallback(() => {
     if (!actionIdentity()) return;
@@ -836,7 +984,12 @@ export default function App() {
           <button className="link" disabled={transitioning} onClick={() => void openServer()}>
             {t("openPortal")}
           </button>
-          <button className="link" disabled={transitioning} onClick={() => setSettingsOpen(true)}>
+          <button
+            className="link"
+            disabled={transitioning}
+            aria-keyshortcuts="Control+, Meta+,"
+            onClick={() => setSettingsOpen(true)}
+          >
             {t("settings")}
           </button>
         </div>
@@ -849,6 +1002,7 @@ export default function App() {
         onDismiss={() => setUpdate({ kind: "idle" })}
       />
 
+      <main className="app-main">
       <div className="desk">
         <section className="compose">
           <div className="compose-head">
@@ -865,6 +1019,7 @@ export default function App() {
                 placeholder={t("daysUnit")}
                 onChange={(event) => setDays(clampUploadLimit(event.target.value))}
               />
+              <span className="hint">{days === 0 ? t("noExpiry") : t("daysUnit")}</span>
             </label>
             <label>
               {t("downloads")}
@@ -876,6 +1031,7 @@ export default function App() {
                 placeholder={t("zeroUnlimited")}
                 onChange={(event) => setDownloads(clampUploadLimit(event.target.value))}
               />
+              <span className="hint">{t("zeroUnlimited")}</span>
             </label>
             <label className="grow">
               {t("password")}
@@ -890,6 +1046,8 @@ export default function App() {
           <DropZone
             title={t("dropTitle")}
             hint={t("dropHint")}
+            openLabel={t("chooseFiles")}
+            onOpen={() => void pickFiles()}
             onDrop={(paths) =>
               requestUpload(
                 paths.map((path) => ({ path, name: path.split(/[\\/]/).pop() || path })),
@@ -898,12 +1056,22 @@ export default function App() {
             }
           />
           <div className="actions">
-            <button className="primary" disabled={transitioning} onClick={() => void pickFiles()}>
+            <button
+              className="primary"
+              disabled={transitioning}
+              aria-keyshortcuts="Control+O Meta+O"
+              onClick={() => void pickFiles()}
+            >
               {t("chooseFiles")}
             </button>
             <button disabled={transitioning} onClick={() => void pickFolder()}>{t("chooseFolder")}</button>
+          </div>
+          <div className="actions-secondary">
             <button className="link" disabled={transitioning} onClick={() => void pasteFromClipboard()}>
               {t("pasteImage")}
+            </button>
+            <button className="link" disabled={transitioning} onClick={() => void pasteTextFromClipboard()}>
+              {t("pasteText")}
             </button>
           </div>
         </section>
@@ -926,6 +1094,7 @@ export default function App() {
         onCopy={(entry) => void copyLink(entry)}
         onDelete={(entry) => void deleteRemote(entry)}
         onBulkDelete={(entries) => void deleteSelected(entries)}
+        onAddFiles={() => void pickFiles()}
         onRefresh={() => void refreshHistory(true)}
         syncing={syncing}
         logsAvailable={logsAvailable}
@@ -933,6 +1102,7 @@ export default function App() {
         deleteEnabled={historyDurable && !transitioning}
         transitioning={transitioning}
       />
+      </main>
 
       <footer className="footer">
         <span>{t("version", { version: boot.version })}</span>

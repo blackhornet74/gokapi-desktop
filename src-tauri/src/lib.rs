@@ -109,7 +109,9 @@ pub fn run() {
             commands::delete_remote,
             commands::delete_remote_many,
             commands::sync_history,
+            commands::poll_downloads,
             commands::paste_image,
+            commands::paste_text,
             commands::discard_temp,
             commands::prepare_archive,
             commands::open_portal

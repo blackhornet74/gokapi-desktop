@@ -18,18 +18,18 @@ Gokapi Desktop creates expiring download links without opening the web interface
 
 - Upload multiple files and whole folders (folders are zipped locally before uploading)
 - When selecting several files, choose a single ZIP archive (with an editable name) or separate shares
-- Paste an image from the clipboard
+- Paste an image or text from the clipboard
 - Expiry, download limit and optional password per upload
 - Upload queue with progress and cancellation
 - Server-synchronized Sent list with download count, last-download time and expiry, with multi-select and bulk delete from the server
-- Tray icon, native notifications, optional autostart
+- Tray icon, native notifications for uploads and first downloads, optional autostart
 - English and Italian interface
 - Automatic updates signed with a minisign key
 
 ## Requirements
 
 - Gokapi **2.2 or newer** with the API enabled
-- An API key with **Upload** and **View** permissions (View keeps the Sent list in sync with the server); add **Delete** to remove files and **Logs** to show last-download times
+- An API key with **Upload** and **View** permissions (View keeps the Sent list in sync with the server); add **Delete** to remove files, and **Manage logs** (Logs) to show last-download times and receive first-download notifications. Enable **Save IP** on the Gokapi server to include the client address in those notifications.
 
 End-to-end encrypted uploads (Gokapi encryption level 3) are **not supported** by the API. Use the official [Gokapi CLI](https://github.com/Forceu/Gokapi) for those uploads.
 
@@ -58,6 +58,7 @@ The builds are **not signed** with an OS code-signing certificate:
 - The active connection is stored as one `connection-v2.json` manifest plus a credential record tied to the exact server URL and connection revision. The manifest never contains the key.
 - Existing installations are migrated conservatively: the server URL and preferences, including the existing autostart setting, are kept. The API key must be re-entered once because the old format cannot prove which server the global key belonged to. The legacy Sent cache is not shown; the new cache is rebuilt from the server after the first successful sync.
 - The Sent list mirrors the server and refreshes at the interval chosen in Settings (default one minute, manual option available); local-only removal is not available because the server is the source of truth.
+- Download notifications read Gokapi's log file: the API key needs **Manage logs** and the server must have **Save IP** enabled. Behind a reverse proxy, configure trusted proxies so Gokapi logs the real client address instead of the proxy.
 - Changing the server URL requires entering the API key for the new server and clears the local Sent cache; replacing the API key clears the cache as well.
 - Plain `http://` server URLs require explicit confirmation because the API key and file contents are not encrypted on the network; HTTPS is recommended.
 - Last-download times require the **Logs** permission on the API key; without it the app shows the download count only. Server log rotation can also remove older timestamps.
@@ -116,7 +117,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Release
 
-Push a tag such as `v0.1.1`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
+Push a tag such as `v0.1.2`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
 
 Required repository secrets:
 

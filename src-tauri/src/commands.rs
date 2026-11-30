@@ -98,7 +98,7 @@ impl DeleteResult {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct PickedImage {
     path: String,
     name: String,
@@ -443,6 +443,17 @@ pub async fn sync_history(
 }
 
 #[tauri::command]
+pub async fn poll_downloads(
+    state: State<'_, AppState>,
+    identity: ConnectionIdentity,
+    after: i64,
+) -> Result<gokapi::DownloadPoll, CommandError> {
+    let snapshot = state.current_snapshot(&identity)?;
+    let server = gokapi::normalize_server(&snapshot.identity.server_url)?;
+    gokapi::fetch_download_events(&server, &snapshot.api_key, after.max(0)).await
+}
+
+#[tauri::command]
 pub fn discard_temp(state: State<'_, AppState>, path: String) {
     let path = PathBuf::from(path);
     if state.take_temporary(&path) {
@@ -483,6 +494,46 @@ pub async fn paste_image(state: State<'_, AppState>) -> Result<Option<PickedImag
         state.register_temporary(PathBuf::from(&image.path));
     }
     Ok(picked)
+}
+
+const MAX_PASTED_TEXT: usize = 5 * 1024 * 1024;
+
+#[tauri::command]
+pub async fn paste_text(state: State<'_, AppState>) -> Result<Option<PickedImage>, CommandError> {
+    let picked =
+        tauri::async_runtime::spawn_blocking(|| -> Result<Option<PickedImage>, CommandError> {
+            let mut clipboard = arboard::Clipboard::new()
+                .map_err(|error| CommandError::with_detail("unsupported", error.to_string()))?;
+            let text = match clipboard.get_text() {
+                Ok(text) => text,
+                Err(_) => return Ok(None),
+            };
+            write_pasted_text(&text)
+        })
+        .await
+        .map_err(|error| CommandError::io(error.to_string()))??;
+    if let Some(text) = &picked {
+        state.register_temporary(PathBuf::from(&text.path));
+    }
+    Ok(picked)
+}
+
+fn write_pasted_text(text: &str) -> Result<Option<PickedImage>, CommandError> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    if text.len() > MAX_PASTED_TEXT {
+        return Err(CommandError::new("clipboard_too_large"));
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("clipboard-{stamp}-{}.txt", &suffix[..8]);
+    let path = zip::temp_paste_path(&name);
+    std::fs::write(&path, text).map_err(|error| CommandError::io(error.to_string()))?;
+    Ok(Some(PickedImage {
+        path: path.to_string_lossy().to_string(),
+        name,
+    }))
 }
 
 #[tauri::command]
@@ -848,5 +899,26 @@ mod tests {
         drop(held);
         assert_eq!(dir.open().view().history, vec![entry.clone()]);
         assert!(dir.open().admit(&a, Some(&[entry.id])).is_ok());
+    }
+
+    #[test]
+    fn pasted_text_is_written_as_a_temporary_text_file() {
+        let picked = write_pasted_text("hello from the clipboard")
+            .unwrap()
+            .unwrap();
+        assert!(picked.name.ends_with(".txt"));
+        assert_eq!(
+            std::fs::read_to_string(&picked.path).unwrap(),
+            "hello from the clipboard"
+        );
+        let _ = std::fs::remove_file(&picked.path);
+    }
+
+    #[test]
+    fn pasted_text_rejects_empty_and_oversized_content() {
+        assert!(write_pasted_text(" \n\t ").unwrap().is_none());
+        let oversized = "x".repeat(MAX_PASTED_TEXT + 1);
+        let error = write_pasted_text(&oversized).unwrap_err();
+        assert_eq!(error.code, "clipboard_too_large");
     }
 }

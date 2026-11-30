@@ -23,6 +23,18 @@ export interface HistoryEntry extends ConnectionIdentity {
   expiresAt?: string | null;
 }
 
+export interface DownloadEvent {
+  id: string;
+  name: string;
+  ip: string | null;
+  downloadedAt: number;
+}
+
+export interface DownloadPoll {
+  events: DownloadEvent[];
+  cursor: number;
+}
+
 export interface SyncResult extends DeleteResult {
   logsAvailable: boolean | null;
 }

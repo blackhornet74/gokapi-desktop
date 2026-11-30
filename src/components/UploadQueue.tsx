@@ -50,7 +50,9 @@ export default function UploadQueue({ items, t, onCancelAll, onClearFinished, tr
         </div>
       </div>
       {items.length === 0 ? (
-        <p className="queue-empty muted small">{t("queueEmpty")}</p>
+        <div className="queue-empty">
+          <p className="muted small">{t("queueEmpty")}</p>
+        </div>
       ) : (
         <ul className="queue">
         {items.map((item) => {
@@ -60,27 +62,64 @@ export default function UploadQueue({ items, t, onCancelAll, onClearFinished, tr
               : item.status === "done"
                 ? 100
                 : 0;
+          const progressText =
+            item.status === "uploading" && item.total
+              ? t("progress", {
+                  done: Math.round((item.sent / 1024 / 1024) * 10) / 10 + " MB",
+                  total: Math.round((item.total / 1024 / 1024) * 10) / 10 + " MB",
+                })
+              : null;
+          const statusText =
+            progressText ??
+            t(`status${item.status.charAt(0).toUpperCase()}${item.status.slice(1)}`);
+          const announce = !active(item);
           return (
             <li key={item.key} className={`queue-item status-${item.status}`}>
               <div className="queue-line">
                 <span className="queue-name" title={item.path}>
                   {item.name}
                 </span>
-                <span className="queue-status">
-                  {item.status === "uploading" && item.total
-                    ? t("progress", {
-                        done: Math.round((item.sent / 1024 / 1024) * 10) / 10 + " MB",
-                        total: Math.round((item.total / 1024 / 1024) * 10) / 10 + " MB",
-                      })
-                    : t(`status${item.status.charAt(0).toUpperCase()}${item.status.slice(1)}`)}
+                <span
+                  className="queue-status"
+                  role={announce ? "status" : undefined}
+                  aria-live={announce ? "polite" : undefined}
+                  aria-label={announce ? `${item.name}: ${statusText}` : undefined}
+                >
+                  {statusText}
+                </span>
+              </div>
+              <div className="queue-meta">
+                <span>
+                  {item.options.days === 0
+                    ? t("noExpiry")
+                    : `${item.options.days} ${t("daysUnit")}`}
+                </span>
+                <span>
+                  {item.options.downloads === 0
+                    ? t("unlimited")
+                    : item.options.downloads === 1
+                      ? t("downloadOne")
+                      : t("downloadsCount", { count: item.options.downloads })}
                 </span>
               </div>
               {item.status === "uploading" && (
-                <div className="bar">
+                <div
+                  className="bar"
+                  role="progressbar"
+                  aria-label={item.name}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={percent}
+                  aria-valuetext={progressText ?? statusText}
+                >
                   <span style={{ width: `${percent}%` }} />
                 </div>
               )}
-              {item.error && <div className="error small">{t(`errors.${item.error}`)}</div>}
+              {item.error && (
+                <div className="error small" role="alert">
+                  {t(`errors.${item.error}`)}
+                </div>
+              )}
             </li>
           );
         })}
