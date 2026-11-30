@@ -11,7 +11,7 @@ Gokapi Desktop creates expiring download links without opening the web interface
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
-  <img src="docs/screenshots/main-light.png" alt="Gokapi Desktop: new dispatch, outbox and sent links">
+  <img src="docs/screenshots/main-light.png" alt="Gokapi Desktop: send, file requests, outbox and sent links">
 </picture>
 
 ## Features
@@ -22,6 +22,7 @@ Gokapi Desktop creates expiring download links without opening the web interface
 - Expiry, download limit and optional password per upload
 - Upload queue with progress and cancellation
 - Server-synchronized Sent list with download count, last-download time and expiry, with multi-select and bulk delete from the server
+- File requests section: list, create, edit and delete public upload requests, then copy or open the upload link
 - Tray icon, native notifications for uploads and first downloads, optional autostart
 - English and Italian interface
 - Automatic updates signed with a minisign key
@@ -29,7 +30,7 @@ Gokapi Desktop creates expiring download links without opening the web interface
 ## Requirements
 
 - Gokapi **2.2 or newer** with the API enabled
-- An API key with **Upload** and **View** permissions (View keeps the Sent list in sync with the server); add **Delete** to remove files, and **Manage logs** (Logs) to show last-download times and receive first-download notifications. Enable **Save IP** on the Gokapi server to include the client address in those notifications.
+- An API key with **Upload** and **View** permissions (View keeps the Sent list in sync with the server); add **Delete** to remove files, **Manage file requests** to manage upload requests, and **Manage logs** (Logs) to show last-download times and receive first-download notifications. Enable **Save IP** on the Gokapi server to include the client address in those notifications.
 
 End-to-end encrypted uploads (Gokapi encryption level 3) are **not supported** by the API. Use the official [Gokapi CLI](https://github.com/Forceu/Gokapi) for those uploads.
 
@@ -62,7 +63,7 @@ The builds are **not signed** with an OS code-signing certificate:
 - Changing the server URL requires entering the API key for the new server and clears the local Sent cache; replacing the API key clears the cache as well.
 - Plain `http://` server URLs require explicit confirmation because the API key and file contents are not encrypted on the network; HTTPS is recommended.
 - Last-download times require the **Logs** permission on the API key; without it the app shows the download count only. Server log rotation can also remove older timestamps.
-- There is no post-upload editing of expiry, download limits or passwords; the upload queue is not persisted across restarts.
+- There is no post-upload editing of expiry, download limits or passwords; the upload queue is not persisted across restarts. File requests can be managed, but their received files are handled through the Sent list and the Gokapi web interface.
 - Bulk deletion reports four outcomes per file: deleted, already absent, failed, and not attempted after a connection change.
 - There is no telemetry, crash reporting or cloud sync.
 
@@ -117,7 +118,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Release
 
-Push a tag such as `v0.1.2`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
+Push a tag such as `v0.1.3`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
 
 Required repository secrets:
 

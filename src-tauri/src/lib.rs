@@ -2,6 +2,7 @@ mod atomic_file;
 mod commands;
 mod credentials;
 mod error;
+mod file_requests;
 mod gokapi;
 mod state;
 mod zip;
@@ -110,6 +111,10 @@ pub fn run() {
             commands::delete_remote_many,
             commands::sync_history,
             commands::poll_downloads,
+            commands::list_file_requests,
+            commands::save_file_request,
+            commands::delete_file_request,
+            commands::open_public_url,
             commands::paste_image,
             commands::paste_text,
             commands::discard_temp,

@@ -23,6 +23,29 @@ export interface HistoryEntry extends ConnectionIdentity {
   expiresAt?: string | null;
 }
 
+export interface FileRequest {
+  id: string;
+  name: string;
+  notes: string;
+  expiry: number;
+  maxFiles: number;
+  maxSize: number;
+  uploadedFiles: number;
+  totalFileSize: number;
+  creationDate: number;
+  lastUpload: number;
+  publicUrl: string | null;
+}
+
+export interface FileRequestDraft {
+  id?: string | null;
+  name: string;
+  notes: string;
+  expiry: number;
+  maxFiles: number;
+  maxSize: number;
+}
+
 export interface DownloadEvent {
   id: string;
   name: string;

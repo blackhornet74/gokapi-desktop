@@ -22,7 +22,8 @@ export function useDialogFocus<T extends HTMLElement>(
       Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
         (element) => element.getAttribute("aria-hidden") !== "true",
       );
-    const first = focusable()[0] ?? dialog;
+    const preferred = dialog.querySelector<HTMLElement>("[data-autofocus]");
+    const first = preferred ?? focusable()[0] ?? dialog;
     first.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {

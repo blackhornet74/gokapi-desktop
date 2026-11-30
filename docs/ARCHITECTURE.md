@@ -1,7 +1,7 @@
 # Architecture and technical decisions
 
 Status: implemented arbitration plan for the single active connection.
-Last updated: 29 novembre 2026.
+Last updated: 30 novembre 2026.
 
 The independent reviewer's findings and the point-by-point response are in
 [`REVIEW_RESPONSE.md`](../REVIEW_RESPONSE.md). This document describes the
@@ -14,8 +14,8 @@ to facts that can be verified in the repository; it does not propose a redesign.
 
 Gokapi Desktop is a cross-platform client for a self-hosted
 [Gokapi](https://github.com/Forceu/Gokapi) server. It uploads files, creates
-expiring download links, keeps the Sent list aligned with the server, and
-deletes files from the server.
+expiring download links, manages file requests, keeps the Sent list aligned
+with the server, and deletes files from the server.
 
 The application does not embed a Gokapi server. It uses the public Gokapi HTTP
 API over the network and stores only local settings, a local history cache and
@@ -51,7 +51,7 @@ remote HTTP origins.
 | `App.tsx` | Application state, bootstrap, upload queue, sync loop, settings, update flow, dialogs |
 | `api.ts` | Tauri command adapter; browser mocks used by `npm run dev` and tests |
 | `types.ts` | Shared frontend types, mirrored by Rust serialization names |
-| `components/` | Drop zone, upload queue, history list, settings, archive dialog, update banner, wizard |
+| `components/` | Drop zone, upload queue, history list, file requests, settings, archive dialog, update banner, wizard |
 | `i18n.ts` | English and Italian dictionaries and interpolation |
 | `expiry.ts` | Expiry classification (`none`, `normal`, `soon`, `expired`) |
 | `archive.ts`, `dedupe.ts` | ZIP naming/suggestions and queue path deduplication |
@@ -65,8 +65,9 @@ separate state library.
 | Path | Responsibility |
 | --- | --- |
 | `lib.rs` | Tauri builder, single-instance plugin, tray, window close-to-tray, command registration |
-| `commands.rs` | IPC boundary; connection activation, upload orchestration, history commands, archive creation |
+| `commands.rs` | IPC boundary; connection activation, upload orchestration, history and file-request commands, archive creation |
 | `gokapi.rs` | Gokapi API client, upload streaming/progress, list/log parsing, delete |
+| `file_requests.rs` | File request list/create/edit/delete and public upload URL construction |
 | `state.rs` | Active connection snapshot, V2 manifest/history persistence, in-memory job cancellation map |
 | `credentials.rs` | Slotted keyring/file credential records containing the exact connection identity |
 | `atomic_file.rs` | Exclusive same-directory temporary files, file flush, replacement and directory synchronization |
@@ -121,6 +122,22 @@ Capabilities are restricted to the main window in
    new connection's history, copied links or notifications.
 6. Temporary archives are deleted after the attempt; temporary clipboard
    images are also marked for cleanup.
+
+### File requests
+
+1. The renderer loads the list with `list_file_requests`, which admits the
+   current connection snapshot before calling `/api/uploadrequest/list`.
+2. The Rust client converts each request's public upload key into a
+   `publicUpload?id=…&key=…` URL on the configured server origin. The key is
+   not returned as a separate IPC field.
+3. Creating and editing use `/api/uploadrequest/save`; non-ASCII names and
+   notes are sent with Gokapi's `base64:` header prefix. Deletion uses
+   `/api/uploadrequest/delete`.
+4. `open_public_url` accepts only a same-origin `/publicUpload` URL with an
+   `id` and `key`, so the renderer cannot ask the system opener to launch an
+   arbitrary address.
+5. Deleting a file request also deletes its uploaded files on the server, so
+   the renderer refreshes the Sent list afterwards.
 
 ### Sent synchronization
 
@@ -317,15 +334,16 @@ codes and local logs.
 - Gokapi 2.2 or newer, API enabled.
 - Rust 1.90 or newer (the declared and actually required minimum for the
   resolved Tauri toolchain).
-- API key needs `Upload` and `View`; `Delete` for deletion and `Logs` for
-  last-download times.
+- API key needs `Upload` and `View`; `Delete` for deletion, `Manage file
+  requests` for the file requests section, and `Logs` for last-download times.
 - End-to-end encrypted uploads (Gokapi encryption level 3) are not supported
   by the REST API used here.
 - Windows 10/11, Linux x64/ARM64, macOS 12+ Apple Silicon are the release
   targets; builds are unsigned by the OS vendor.
 - No automated integration environment with a live Gokapi server is included.
 - The current version fields (`package.json`, `Cargo.toml`, `tauri.conf.json`)
-  are `0.1.2`; this release contains the post-`v0.1.0` fixes.
+  are `0.1.3`; this release contains the post-`v0.1.0` fixes and the file
+  requests section.
 
 ## 9. Known limitations and incomplete work
 
@@ -334,7 +352,9 @@ These are current limitations, not commitments to a roadmap.
 1. **End-to-end encrypted uploads** are not available through the API; the app
    returns `e2e_required` when the server reports E2E enabled.
 2. **No post-upload editing** of expiry, download limit, password or filename.
-3. **No file-request, hotlink or multi-user administration UI.**
+3. **No hotlink or multi-user administration UI.** File requests can be
+   listed, created, edited, deleted and shared, but their received files are
+   not browsed or downloaded from the request view.
 4. **No chunked/resumable uploads.** The request is a single multipart stream.
 5. **Queue is in-memory only.** Closing the app loses queued/failed items.
 6. **Last-download is best effort.** It depends on `Logs` permission and

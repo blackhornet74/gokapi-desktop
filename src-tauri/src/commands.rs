@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::CommandError;
+use crate::file_requests::{self, FileRequest, FileRequestDraft};
 use crate::gokapi::{self, DeleteOutcome, UploadOptions};
 use crate::state::{
     AppState, ConnectionIdentity, ConnectionSnapshot, ConnectionView, HistoryEntry,
@@ -454,6 +455,38 @@ pub async fn poll_downloads(
 }
 
 #[tauri::command]
+pub async fn list_file_requests(
+    state: State<'_, AppState>,
+    identity: ConnectionIdentity,
+) -> Result<Vec<FileRequest>, CommandError> {
+    let snapshot = state.current_snapshot(&identity)?;
+    let server = gokapi::normalize_server(&snapshot.identity.server_url)?;
+    file_requests::list(&server, &snapshot.api_key).await
+}
+
+#[tauri::command]
+pub async fn save_file_request(
+    state: State<'_, AppState>,
+    identity: ConnectionIdentity,
+    request: FileRequestDraft,
+) -> Result<FileRequest, CommandError> {
+    let snapshot = state.current_snapshot(&identity)?;
+    let server = gokapi::normalize_server(&snapshot.identity.server_url)?;
+    file_requests::save(&server, &snapshot.api_key, request).await
+}
+
+#[tauri::command]
+pub async fn delete_file_request(
+    state: State<'_, AppState>,
+    identity: ConnectionIdentity,
+    id: String,
+) -> Result<(), CommandError> {
+    let snapshot = state.current_snapshot(&identity)?;
+    let server = gokapi::normalize_server(&snapshot.identity.server_url)?;
+    file_requests::delete(&server, &snapshot.api_key, &id).await
+}
+
+#[tauri::command]
 pub fn discard_temp(state: State<'_, AppState>, path: String) {
     let path = PathBuf::from(path);
     if state.take_temporary(&path) {
@@ -547,6 +580,41 @@ pub fn open_portal(state: State<'_, AppState>, url: String) -> Result<(), Comman
         return Err(CommandError::new("invalid_url"));
     }
     opener::open(requested.as_str()).map_err(|error| CommandError::io(error.to_string()))
+}
+
+#[tauri::command]
+pub fn open_public_url(state: State<'_, AppState>, url: String) -> Result<(), CommandError> {
+    let view = state.view();
+    if !view.key_present {
+        return Err(CommandError::new("unauthorized"));
+    }
+    let server = gokapi::normalize_server(&view.settings.server_url)?;
+    let requested = url::Url::parse(&url).map_err(|_| CommandError::new("invalid_url"))?;
+    if !gokapi::same_origin(&server, &requested) {
+        return Err(CommandError::new("invalid_url"));
+    }
+    let expected = server
+        .join("publicUpload")
+        .map_err(|_| CommandError::new("invalid_url"))?;
+    if requested.path() != expected.path() || requested.fragment().is_some() {
+        return Err(CommandError::new("invalid_url"));
+    }
+    let mut has_id = false;
+    let mut has_key = false;
+    for (name, value) in requested.query_pairs() {
+        if name == "id" && !value.trim().is_empty() {
+            has_id = true;
+        }
+        if name == "key" && !value.trim().is_empty() {
+            has_key = true;
+        }
+    }
+    if !has_id || !has_key {
+        return Err(CommandError::new("invalid_url"));
+    }
+    // The URL contains the file-request upload key; keep opener diagnostics
+    // free of the URL.
+    opener::open(requested.as_str()).map_err(|_| CommandError::new("io"))
 }
 
 #[tauri::command]

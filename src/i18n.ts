@@ -125,6 +125,53 @@ const en: Messages = {
   connectionSavedAutostartFailed:
     "Connection saved, but the autostart preference could not be updated.",
 
+  sections: "Sections",
+  dispatchTab: "Send",
+  requestsTab: "File requests",
+  fileRequestsTitle: "File requests",
+  fileRequestsHint:
+    "Create upload links and collect files from other people. Received files appear in Sent.",
+  fileRequestNew: "New request",
+  fileRequestEmpty: "No file requests yet.",
+  fileRequestEmptyHint: "Create a request and share its public link.",
+  fileRequestFiles: "{count} uploaded",
+  fileRequestFilesOf: "{count} of {max} files",
+  fileRequestTotalSize: "total {size}",
+  fileRequestSizeLimit: "max {size} per file",
+  fileRequestNoSizeLimit: "no size limit",
+  fileRequestLastUpload: "last upload {time}",
+  fileRequestNoUploads: "no uploads yet",
+  fileRequestCopyLink: "Copy link",
+  fileRequestOpen: "Open upload page",
+  fileRequestEdit: "Edit",
+  fileRequestDelete: "Delete",
+  fileRequestDeleting: "Deleting…",
+  fileRequestDeleteConfirm:
+    "Delete “{name}” and every file uploaded to it? The public link will stop working.",
+  fileRequestDeleted: "File request deleted.",
+  fileRequestSaved: "File request saved.",
+  fileRequestSaving: "Saving…",
+  fileRequestCreateTitle: "New file request",
+  fileRequestEditTitle: "Edit file request",
+  fileRequestName: "Name",
+  fileRequestNamePlaceholder: "Unnamed request",
+  fileRequestNotes: "Public notes",
+  fileRequestNotesPlaceholder: "Instructions shown on the upload page",
+  fileRequestExpiry: "Closes",
+  fileRequestExpiryHint: "Leave empty for no expiry.",
+  fileRequestExpiryPast: "Choose a future closing date, or leave the field empty.",
+  fileRequestMaxFiles: "Maximum files",
+  fileRequestMaxSize: "Maximum size per file (MB)",
+  fileRequestLimitsHint:
+    "0 means no limit. With a non-admin API key, Gokapi may require a limit within its guest quotas.",
+  fileRequestLinkUnavailable:
+    "Public link unavailable: the API key needs the Edit permission.",
+  fileRequestPermission:
+    "File requests need the Manage file requests permission on the API key.",
+  fileRequestPermissionHint:
+    "Add it in Gokapi under API, then re-enter the key in Settings.",
+  fileRequestLoadFailed: "File requests could not be loaded.",
+
   settings: "Settings",
   appearance: "Appearance",
   connection: "Connection",
@@ -189,6 +236,8 @@ const en: Messages = {
     timeout: "The request timed out.",
     unknown: "Something went wrong.",
     clipboard: "Could not copy to the clipboard.",
+    file_request_limits:
+      "The server rejected these limits. With a non-admin API key, set a file count and size within the server's guest limits.",
   },
 } as const;
 
@@ -314,6 +363,53 @@ const it: Messages = {
   connectionSavedAutostartFailed:
     "Connessione salvata, ma non è stato possibile aggiornare l'avvio automatico.",
 
+  sections: "Sezioni",
+  dispatchTab: "Invia",
+  requestsTab: "Richieste di file",
+  fileRequestsTitle: "Richieste di file",
+  fileRequestsHint:
+    "Crea link di caricamento e raccogli file da altre persone. I file ricevuti compaiono in Inviati.",
+  fileRequestNew: "Nuova richiesta",
+  fileRequestEmpty: "Nessuna richiesta di file.",
+  fileRequestEmptyHint: "Crea una richiesta e condividine il link pubblico.",
+  fileRequestFiles: "{count} caricati",
+  fileRequestFilesOf: "{count} di {max} file",
+  fileRequestTotalSize: "totale {size}",
+  fileRequestSizeLimit: "max {size} per file",
+  fileRequestNoSizeLimit: "nessun limite di dimensione",
+  fileRequestLastUpload: "ultimo caricamento {time}",
+  fileRequestNoUploads: "nessun caricamento",
+  fileRequestCopyLink: "Copia link",
+  fileRequestOpen: "Apri pagina di caricamento",
+  fileRequestEdit: "Modifica",
+  fileRequestDelete: "Elimina",
+  fileRequestDeleting: "Eliminazione…",
+  fileRequestDeleteConfirm:
+    "Eliminare “{name}” e tutti i file caricati? Il link pubblico smetterà di funzionare.",
+  fileRequestDeleted: "Richiesta di file eliminata.",
+  fileRequestSaved: "Richiesta di file salvata.",
+  fileRequestSaving: "Salvataggio…",
+  fileRequestCreateTitle: "Nuova richiesta di file",
+  fileRequestEditTitle: "Modifica richiesta di file",
+  fileRequestName: "Nome",
+  fileRequestNamePlaceholder: "Richiesta senza nome",
+  fileRequestNotes: "Note pubbliche",
+  fileRequestNotesPlaceholder: "Istruzioni mostrate nella pagina di caricamento",
+  fileRequestExpiry: "Si chiude",
+  fileRequestExpiryHint: "Lascia vuoto per nessuna scadenza.",
+  fileRequestExpiryPast: "Scegli una data futura, oppure lascia vuoto il campo.",
+  fileRequestMaxFiles: "Numero massimo di file",
+  fileRequestMaxSize: "Dimensione massima per file (MB)",
+  fileRequestLimitsHint:
+    "0 significa nessun limite. Con una chiave API non amministratore, Gokapi può richiedere un limite entro le quote ospite.",
+  fileRequestLinkUnavailable:
+    "Link pubblico non disponibile: la chiave API richiede il permesso Modifica.",
+  fileRequestPermission:
+    "Le richieste di file richiedono il permesso Gestisci richieste di file sulla chiave API.",
+  fileRequestPermissionHint:
+    "Aggiungilo in Gokapi, sezione API, poi reinserisci la chiave nelle Impostazioni.",
+  fileRequestLoadFailed: "Impossibile caricare le richieste di file.",
+
   settings: "Impostazioni",
   appearance: "Aspetto",
   connection: "Connessione",
@@ -378,6 +474,8 @@ const it: Messages = {
     timeout: "La richiesta è scaduta.",
     unknown: "Si è verificato un errore.",
     clipboard: "Impossibile copiare negli appunti.",
+    file_request_limits:
+      "Il server ha rifiutato questi limiti. Con una chiave API non amministratore, indica un numero di file e una dimensione entro le quote ospite del server.",
   },
 };
 

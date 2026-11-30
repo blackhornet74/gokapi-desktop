@@ -9,6 +9,8 @@ import type {
   ConnectionIdentity,
   DeleteResult,
   DownloadPoll,
+  FileRequest,
+  FileRequestDraft,
   HistoryEntry,
   PickedImage,
   SaveConnectionResult,
@@ -35,6 +37,26 @@ let mockKeyPresent = !(
 );
 let mockHistory: HistoryEntry[] = [];
 let mockHistoryRevision = 0;
+let mockFileRequests: FileRequest[] = [
+  {
+    id: "demo-request",
+    name: "Team documents",
+    notes: "Upload the final revisions here.",
+    expiry: 0,
+    maxFiles: 20,
+    maxSize: 512,
+    uploadedFiles: 2,
+    totalFileSize: 2_400_000,
+    creationDate: Math.floor(Date.now() / 1000) - 86_400,
+    lastUpload: Math.floor(Date.now() / 1000) - 3_600,
+    publicUrl:
+      "https://files.example.com/publicUpload?id=demo-request&key=demo-upload-key",
+  },
+];
+
+function mockFileRequestUrl(id: string): string {
+  return `https://files.example.com/publicUpload?id=${id}&key=demo-upload-key`;
+}
 
 function mockView(): Bootstrap {
   return {
@@ -248,6 +270,59 @@ export async function syncHistory(identity: ConnectionIdentity): Promise<SyncRes
     historyDurable: true,
     historyRevision: mockHistoryRevision,
   };
+}
+
+export async function listFileRequests(identity: ConnectionIdentity): Promise<FileRequest[]> {
+  if (isDesktop) return invoke<FileRequest[]>("list_file_requests", { identity });
+  if (!mockCurrent(identity)) throw { code: "stale_connection" };
+  await wait(200);
+  return mockFileRequests.map((request) => ({ ...request }));
+}
+
+export async function saveFileRequest(
+  identity: ConnectionIdentity,
+  request: FileRequestDraft,
+): Promise<FileRequest> {
+  if (isDesktop) return invoke<FileRequest>("save_file_request", { identity, request });
+  if (!mockCurrent(identity)) throw { code: "stale_connection" };
+  await wait(300);
+  const existing = request.id
+    ? mockFileRequests.find((candidate) => candidate.id === request.id)
+    : undefined;
+  const id = existing?.id ?? crypto.randomUUID().slice(0, 15);
+  const saved: FileRequest = {
+    id,
+    name: request.name.trim() || "Unnamed request",
+    notes: request.notes,
+    expiry: request.expiry,
+    maxFiles: request.maxFiles,
+    maxSize: request.maxSize,
+    uploadedFiles: existing?.uploadedFiles ?? 0,
+    totalFileSize: existing?.totalFileSize ?? 0,
+    creationDate: existing?.creationDate ?? Math.floor(Date.now() / 1000),
+    lastUpload: existing?.lastUpload ?? 0,
+    publicUrl: mockFileRequestUrl(id),
+  };
+  mockFileRequests = [
+    saved,
+    ...mockFileRequests.filter((candidate) => candidate.id !== id),
+  ];
+  return { ...saved };
+}
+
+export async function deleteFileRequest(
+  identity: ConnectionIdentity,
+  id: string,
+): Promise<void> {
+  if (isDesktop) return invoke<void>("delete_file_request", { identity, id });
+  if (!mockCurrent(identity)) throw { code: "stale_connection" };
+  await wait(200);
+  mockFileRequests = mockFileRequests.filter((request) => request.id !== id);
+}
+
+export async function openPublicUrl(url: string): Promise<void> {
+  if (isDesktop) return invoke<void>("open_public_url", { url });
+  window.open(url, "_blank", "noopener");
 }
 
 export async function pollDownloads(

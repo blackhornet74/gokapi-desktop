@@ -99,7 +99,7 @@ pub fn normalize_server(input: &str) -> Result<Url, CommandError> {
     Ok(url)
 }
 
-fn client(timeout: Duration) -> Result<reqwest::Client, CommandError> {
+pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client, CommandError> {
     reqwest::Client::builder()
         .timeout(timeout)
         // The API key is sent in the custom `apikey` header. Reqwest only
@@ -119,11 +119,12 @@ fn gokapi_error_code(body: &str) -> Option<i64> {
         .as_i64()
 }
 
-fn map_status(status: reqwest::StatusCode, body: &str) -> CommandError {
+pub(crate) fn map_status(status: reqwest::StatusCode, body: &str) -> CommandError {
     let api_code = gokapi_error_code(body);
     let code = match status.as_u16() {
         300..=399 => "redirect",
         400 if api_code == Some(9) => "file_too_large",
+        400 if api_code == Some(3) => "file_request_limits",
         401 => "unauthorized",
         403 => "forbidden",
         404 => "not_found",
@@ -148,7 +149,7 @@ fn map_status(status: reqwest::StatusCode, body: &str) -> CommandError {
     }
 }
 
-fn map_reqwest(error: reqwest::Error) -> CommandError {
+pub(crate) fn map_reqwest(error: reqwest::Error) -> CommandError {
     let code = if error.is_timeout() {
         "timeout"
     } else {
@@ -167,7 +168,7 @@ pub struct UploadRequest {
     pub token: CancellationToken,
 }
 
-fn same_origin(base: &Url, candidate: &Url) -> bool {
+pub(crate) fn same_origin(base: &Url, candidate: &Url) -> bool {
     let host = |value: &Url| value.host_str().map(|host| host.to_ascii_lowercase());
     base.scheme() == candidate.scheme()
         && host(base) == host(candidate)
@@ -704,6 +705,16 @@ Sat, 28 Nov 2026 09:30:00 UTC   [download] second.zip, ID def456, Useragent two\
         assert_eq!(error.code, "file_too_large");
         assert_eq!(error.detail.as_deref(), Some("HTTP 400 (Gokapi error 9)"));
         assert!(!error.detail.unwrap().contains("secret-token-abc"));
+    }
+
+    #[test]
+    fn maps_file_request_limits_without_exposing_the_body() {
+        let error = map_status(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"Result":"error","ErrorMessage":"guest-secret","ErrorCode":3}"#,
+        );
+        assert_eq!(error.code, "file_request_limits");
+        assert_eq!(error.detail.as_deref(), Some("HTTP 400 (Gokapi error 3)"));
     }
 
     #[test]

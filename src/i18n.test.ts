@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, translate } from "./i18n";
+import { dictionaries, formatBytes, translate, type Messages } from "./i18n";
+
+function keys(messages: Messages, prefix = ""): string[] {
+  return Object.entries(messages).flatMap(([key, value]) =>
+    typeof value === "string"
+      ? [`${prefix}${key}`]
+      : keys(value, `${prefix}${key}.`),
+  );
+}
 
 describe("formatBytes", () => {
   it("formats common sizes", () => {
@@ -12,6 +20,12 @@ describe("formatBytes", () => {
   it("rejects invalid values", () => {
     expect(formatBytes(-1)).toBe("—");
     expect(formatBytes(Number.NaN)).toBe("—");
+  });
+});
+
+describe("dictionaries", () => {
+  it("keeps English and Italian keys aligned", () => {
+    expect(keys(dictionaries.it).sort()).toEqual(keys(dictionaries.en).sort());
   });
 });
 

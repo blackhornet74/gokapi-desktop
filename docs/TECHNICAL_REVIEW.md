@@ -269,7 +269,9 @@ No automated test currently fails.
 Known product limitations and incomplete areas:
 
 - End-to-end encrypted uploads are rejected (`e2e_required`).
-- No post-upload editing, file requests, hotlinks or administration UI.
+- No post-upload editing, hotlinks or administration UI. File requests can be
+  listed, created, edited, deleted and shared; their received files are not
+  browsed or downloaded from the request view.
 - No chunked/resumable uploads; one streaming multipart request is used.
 - The upload queue is not persisted across restarts.
 - Last-download time depends on `Logs` permission and retained server logs.

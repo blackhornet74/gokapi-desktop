@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Bootstrap, DeleteResult, PickedImage, SaveConnectionResult, SyncResult, UploadResult } from "./types";
+import type { Bootstrap, DeleteResult, FileRequest, PickedImage, SaveConnectionResult, SyncResult, UploadResult } from "./types";
 
 const api = vi.hoisted(() => {
   // The real copy helper chooses its desktop branch at module load.
@@ -23,6 +23,10 @@ const api = vi.hoisted(() => {
     pasteText: vi.fn(),
     pollDownloads: vi.fn(),
     prepareArchive: vi.fn(),
+    listFileRequests: vi.fn(),
+    saveFileRequest: vi.fn(),
+    deleteFileRequest: vi.fn(),
+    openPublicUrl: vi.fn(),
     errorCode: (error: { code?: string }) => error?.code ?? "unknown",
   };
 });
@@ -84,6 +88,19 @@ const historyA: SyncResult = {
 };
 const historyB: SyncResult = { ...historyA, history: [second], identity: b };
 const emptyA: DeleteResult = { ...historyA, history: [], historyRevision: 2 };
+const fileRequest: FileRequest = {
+  id: "request-1",
+  name: "Team documents",
+  notes: "Upload the final revisions here.",
+  expiry: 0,
+  maxFiles: 20,
+  maxSize: 512,
+  uploadedFiles: 2,
+  totalFileSize: 2_400_000,
+  creationDate: 100,
+  lastUpload: 200,
+  publicUrl: `${url}publicUpload?id=request-1&key=fixture-request-key`,
+};
 
 function pending<T>() {
   let resolve!: (value: T) => void;
@@ -113,6 +130,18 @@ async function inputValue(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+async function textareaValue(textarea: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(textarea, value);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+  });
+}
 async function credential(scope: ParentNode) {
   await inputValue(scope.querySelector<HTMLInputElement>("input[type=password]")!, "test-fixture");
 }
@@ -138,6 +167,15 @@ beforeEach(() => {
   api.syncHistory.mockImplementation(async (identity) => identity.connectionRevision === a.connectionRevision ? historyA : historyB);
   api.pollDownloads.mockResolvedValue({ events: [], cursor: 1 });
   api.saveConnection.mockResolvedValue(newConnection);
+  api.listFileRequests.mockResolvedValue([fileRequest]);
+  api.saveFileRequest.mockImplementation(async (_identity, draft) => ({
+    ...fileRequest,
+    ...draft,
+    id: draft.id ?? "request-2",
+    name: draft.name || "Unnamed request",
+    publicUrl: `${url}publicUpload?id=${draft.id ?? "request-2"}&key=fixture-request-key`,
+  }));
+  api.deleteFileRequest.mockResolvedValue(undefined);
   plugin.isEnabled.mockResolvedValue(false);
   vi.stubGlobal("confirm", vi.fn(() => true));
   container = document.createElement("div");
@@ -280,7 +318,7 @@ describe("transition and history intent", () => {
     await click("Delete from server");
     await act(async () => {
       sync.resolve({ ...historyA, history: null, stale: true, historyRevision: null });
-      await new Promise((resolve) => window.setTimeout(resolve, 1));
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
     });
     expect(api.syncHistory).toHaveBeenCalledTimes(3);
     expect(text()).not.toContain("only-a.pdf");
@@ -520,5 +558,80 @@ describe("download alerts", () => {
       title: "File downloaded",
       body: "only-a.pdf — from 203.0.113.7",
     });
+  });
+});
+
+describe("file requests", () => {
+  it("lists requests and exposes copy, open and delete actions", async () => {
+    await mount();
+    await click("File requests");
+    await flush();
+    expect(api.listFileRequests).toHaveBeenCalledWith(a);
+    expect(text()).toContain("Team documents");
+    expect(text()).toContain("2 of 20 files");
+    expect(text()).toContain("max 512 MB per file");
+
+    await click("Copy link");
+    expect(plugin.writeClipboard).toHaveBeenCalledWith(fileRequest.publicUrl);
+
+    await click("Open upload page");
+    expect(api.openPublicUrl).toHaveBeenCalledWith(fileRequest.publicUrl);
+
+    await click("Delete");
+    expect(api.deleteFileRequest).toHaveBeenCalledWith(a, fileRequest.id);
+    await flush();
+    expect(text()).not.toContain("Team documents");
+  });
+
+  it("does not restore a request from a list that started before deletion", async () => {
+    const stale = pending<FileRequest[]>();
+    api.listFileRequests.mockResolvedValueOnce([fileRequest]).mockReturnValueOnce(stale.promise);
+    await mount();
+    await click("File requests");
+    await flush();
+    await click("Refresh");
+    await click("Delete");
+    await act(async () => {
+      stale.resolve([fileRequest]);
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(text()).not.toContain("Team documents");
+  });
+
+  it("creates a request from the dialog", async () => {
+    await mount();
+    await click("File requests");
+    await flush();
+    await click("New request");
+    const dialog = container.querySelector("[role=dialog]")!;
+    const nameInput = dialog.querySelector<HTMLInputElement>("input:not([type])")!;
+    expect(document.activeElement).toBe(nameInput);
+    await inputValue(nameInput, "Review files");
+    await textareaValue(
+      dialog.querySelector<HTMLTextAreaElement>("textarea")!,
+      "Send the signed copies.",
+    );
+    await click("Save", dialog);
+    expect(api.saveFileRequest).toHaveBeenCalledWith(
+      a,
+      expect.objectContaining({
+        name: "Review files",
+        notes: "Send the signed copies.",
+      }),
+    );
+    await flush();
+    expect(container.querySelector("[role=dialog]")).toBeNull();
+    expect(text()).toContain("Review files");
+  });
+
+  it("explains when the API key cannot manage file requests", async () => {
+    api.listFileRequests.mockRejectedValue({ code: "unauthorized" });
+    await mount();
+    await click("File requests");
+    await flush();
+    expect(text()).toContain(
+      "File requests need the Manage file requests permission on the API key.",
+    );
+    expect(text()).toContain("Add it in Gokapi under API");
   });
 });

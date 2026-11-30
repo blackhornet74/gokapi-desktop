@@ -31,6 +31,7 @@ import SettingsDialog from "./components/SettingsDialog";
 import DropZone from "./components/DropZone";
 import UploadQueue, { type QueueItem } from "./components/UploadQueue";
 import HistoryList from "./components/HistoryList";
+import FileRequests from "./components/FileRequests";
 import UpdateBanner from "./components/UpdateBanner";
 import ArchiveDialog from "./components/ArchiveDialog";
 
@@ -62,6 +63,7 @@ export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [wizard, setWizard] = useState(false);
+  const [view, setView] = useState<"dispatch" | "requests">("dispatch");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -967,6 +969,7 @@ export default function App() {
       return boot.settings.serverUrl;
     }
   })();
+  const identity = connectionIdentity(boot);
 
   return (
     <div className="app">
@@ -980,6 +983,26 @@ export default function App() {
             <p className="server">{serverHost}</p>
           </div>
         </div>
+        <nav className="section-tabs" aria-label={t("sections")}>
+          <button
+            type="button"
+            className="section-tab"
+            aria-current={view === "dispatch" ? "page" : undefined}
+            disabled={transitioning}
+            onClick={() => setView("dispatch")}
+          >
+            {t("dispatchTab")}
+          </button>
+          <button
+            type="button"
+            className="section-tab"
+            aria-current={view === "requests" ? "page" : undefined}
+            disabled={transitioning}
+            onClick={() => setView("requests")}
+          >
+            {t("requestsTab")}
+          </button>
+        </nav>
         <div className="topbar-actions">
           <button className="link" disabled={transitioning} onClick={() => void openServer()}>
             {t("openPortal")}
@@ -1003,6 +1026,8 @@ export default function App() {
       />
 
       <main className="app-main">
+      {view === "dispatch" ? (
+      <>
       <div className="desk">
         <section className="compose">
           <div className="compose-head">
@@ -1102,6 +1127,18 @@ export default function App() {
         deleteEnabled={historyDurable && !transitioning}
         transitioning={transitioning}
       />
+      </>
+      ) : identity ? (
+        <FileRequests
+          key={boot.connectionRevision ?? "no-connection"}
+          identity={identity}
+          t={t}
+          transitioning={transitioning}
+          onToast={showToast}
+          onOpenPortal={() => void openServer()}
+          onRequestsChanged={() => void refreshHistory(false)}
+        />
+      ) : null}
       </main>
 
       <footer className="footer">
