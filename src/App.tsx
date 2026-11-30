@@ -11,7 +11,7 @@ import { translate } from "./i18n";
 import { filterActivePaths } from "./dedupe";
 import { suggestArchiveName } from "./archive";
 import { connectionIdentity, currentHistory, sameIdentity } from "./history";
-import { firstDownloadAlerts } from "./downloads";
+import { fileRequestUploadAlerts, firstDownloadAlerts } from "./downloads";
 import { clampUploadLimit } from "./numbers";
 import { sameServerUrl } from "./url";
 import type {
@@ -19,6 +19,7 @@ import type {
   ConnectionIdentity,
   DeleteResult,
   DownloadEvent,
+  FileRequestUploadEvent,
   HistoryEntry,
   Language,
   ProgressEvent,
@@ -64,6 +65,7 @@ export default function App() {
   const [fatal, setFatal] = useState<string | null>(null);
   const [wizard, setWizard] = useState(false);
   const [view, setView] = useState<"dispatch" | "requests">("dispatch");
+  const [requestsRevision, setRequestsRevision] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -90,6 +92,7 @@ export default function App() {
   const historyRevision = useRef(0);
   const historyRef = useRef<HistoryEntry[]>([]);
   const notifiedDownloads = useRef<Set<string>>(new Set());
+  const notifiedUploads = useRef<Set<string>>(new Set());
   const downloadEligibility = useRef<Map<string, boolean>>(new Map());
   const bootRef = useRef<Bootstrap | null>(null);
   const loadSequence = useRef(0);
@@ -191,6 +194,7 @@ export default function App() {
     if (changed) {
       downloadEligibility.current.clear();
       notifiedDownloads.current.clear();
+      notifiedUploads.current.clear();
       setLogsAvailable(true);
       setSyncWarning(null);
       if (previous) {
@@ -276,42 +280,60 @@ export default function App() {
     setQueue([...queueRef.current]);
   }, []);
 
-  const notify = useCallback(async (count: number, identity: ConnectionIdentity, sequence: number) => {
+  const deliverNotification = useCallback(async (
+    identity: ConnectionIdentity,
+    sequence: number,
+    title: string,
+    body: string,
+  ) => {
     if (!api.isDesktop || !isCurrent(identity, sequence)) return;
     try {
       let granted = await isPermissionGranted();
       if (!isCurrent(identity, sequence)) return;
       if (!granted) granted = (await requestPermission()) === "granted";
-      if (granted && isCurrent(identity, sequence)) {
-        await sendNotification({
-          title: translate(language, "notifyDoneTitle"),
-          body: translate(language, "notifyDoneBody", { count }),
-        });
-      }
+      if (!granted || !isCurrent(identity, sequence)) return;
+      await sendNotification({ title, body });
     } catch {
       /* notifications are optional */
     }
-  }, [isCurrent, language]);
+  }, [isCurrent]);
+
+  const notify = useCallback(async (count: number, identity: ConnectionIdentity, sequence: number) => {
+    await deliverNotification(
+      identity,
+      sequence,
+      translate(language, "notifyDoneTitle"),
+      translate(language, "notifyDoneBody", { count }),
+    );
+  }, [deliverNotification, language]);
 
   const notifyDownload = useCallback(async (event: DownloadEvent, identity: ConnectionIdentity) => {
-    if (!api.isDesktop || !isCurrent(identity)) return;
-    try {
-      let granted = await isPermissionGranted();
-      if (!isCurrent(identity)) return;
-      if (!granted) granted = (await requestPermission()) === "granted";
-      if (!granted || !isCurrent(identity)) return;
-      const ip = event.ip?.trim();
-      await sendNotification({
-        title: translate(language, "notifyDownloadTitle"),
-        body: translate(language, ip ? "notifyDownloadBody" : "notifyDownloadNoIp", {
-          name: event.name,
-          ip: ip ?? "",
-        }),
-      });
-    } catch {
-      /* notifications are optional */
-    }
-  }, [isCurrent, language]);
+    const ip = event.ip?.trim();
+    await deliverNotification(
+      identity,
+      actionSequence.current,
+      translate(language, "notifyDownloadTitle"),
+      translate(language, ip ? "notifyDownloadBody" : "notifyDownloadNoIp", {
+        name: event.name,
+        ip: ip ?? "",
+      }),
+    );
+  }, [deliverNotification, language]);
+
+  const notifyFileRequestUpload = useCallback(async (
+    event: FileRequestUploadEvent,
+    identity: ConnectionIdentity,
+  ) => {
+    await deliverNotification(
+      identity,
+      actionSequence.current,
+      translate(language, "notifyFileRequestTitle"),
+      translate(language, "notifyFileRequestBody", {
+        name: event.name,
+        request: event.requestName,
+      }),
+    );
+  }, [deliverNotification, language]);
 
   useEffect(() => {
     if (!api.isDesktop || !boot?.keyPresent || !boot.settings.serverUrl) return;
@@ -348,6 +370,17 @@ export default function App() {
             if (!isCurrent(currentIdentity)) return;
             await notifyDownload(event, currentIdentity);
           }
+          const uploads = fileRequestUploadAlerts(
+            result.fileRequestUploads ?? [],
+            notifiedUploads.current,
+          );
+          for (const upload of uploads) {
+            if (!isCurrent(currentIdentity)) return;
+            await notifyFileRequestUpload(upload, currentIdentity);
+          }
+          if (uploads.length > 0 && isCurrent(currentIdentity)) {
+            setRequestsRevision((value) => value + 1);
+          }
         }
         schedule();
       } catch (error) {
@@ -369,7 +402,7 @@ export default function App() {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [boot, isCurrent, notifyDownload, showToast, t]);
+  }, [boot, isCurrent, notifyDownload, notifyFileRequestUpload, showToast, t]);
 
   const runQueue = useCallback(async () => {
     if (runningRef.current || !actionIdentity()) return;
@@ -1132,6 +1165,7 @@ export default function App() {
         <FileRequests
           key={boot.connectionRevision ?? "no-connection"}
           identity={identity}
+          revision={requestsRevision}
           t={t}
           transitioning={transitioning}
           onToast={showToast}

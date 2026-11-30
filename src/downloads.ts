@@ -1,4 +1,4 @@
-import type { DownloadEvent, HistoryEntry } from "./types";
+import type { DownloadEvent, FileRequestUploadEvent, HistoryEntry } from "./types";
 
 /**
  * Returns the first download of each file that was still unknown to the user
@@ -20,6 +20,23 @@ export function firstDownloadAlerts(
       ...event,
       name: event.name.trim() || known.get(event.id)?.name || event.name,
     });
+  }
+  return alerts;
+}
+
+/**
+ * Returns each file received through a file request once, in upload order.
+ * The notification is sent for every new file, not only for the first one.
+ */
+export function fileRequestUploadAlerts(
+  events: FileRequestUploadEvent[],
+  notified: Set<string>,
+): FileRequestUploadEvent[] {
+  const alerts: FileRequestUploadEvent[] = [];
+  for (const event of [...events].sort((left, right) => left.uploadedAt - right.uploadedAt)) {
+    if (notified.has(event.id)) continue;
+    notified.add(event.id);
+    alerts.push(event);
   }
   return alerts;
 }

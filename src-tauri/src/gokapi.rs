@@ -400,10 +400,21 @@ pub struct DownloadEvent {
     pub downloaded_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRequestUploadEvent {
+    pub id: String,
+    pub name: String,
+    pub request_id: String,
+    pub request_name: String,
+    pub uploaded_at: i64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadPoll {
     pub events: Vec<DownloadEvent>,
+    pub file_request_uploads: Vec<FileRequestUploadEvent>,
     pub cursor: i64,
 }
 
@@ -523,15 +534,19 @@ fn parse_last_downloads(logs: &str) -> HashMap<String, i64> {
     result
 }
 
+fn log_timestamp(stamp: &str) -> Option<i64> {
+    chrono::NaiveDateTime::parse_from_str(stamp.trim(), "%a, %d %b %Y %H:%M:%S UTC")
+        .ok()
+        .map(|date| date.and_utc().timestamp())
+}
+
 fn parse_download_events(logs: &str) -> Vec<DownloadEvent> {
     let mut events = Vec::new();
     for line in logs.lines() {
         let Some((stamp, rest)) = line.split_once("   [download] ") else {
             continue;
         };
-        let Ok(date) =
-            chrono::NaiveDateTime::parse_from_str(stamp.trim(), "%a, %d %b %Y %H:%M:%S UTC")
-        else {
+        let Some(downloaded_at) = log_timestamp(stamp) else {
             continue;
         };
         let Some(position) = rest.rfind(", ID ") else {
@@ -563,10 +578,56 @@ fn parse_download_events(logs: &str) -> Vec<DownloadEvent> {
             id: id.to_string(),
             name,
             ip,
-            downloaded_at: date.and_utc().timestamp(),
+            downloaded_at,
         });
     }
     events.sort_by_key(|event| event.downloaded_at);
+    events
+}
+
+/// Parses the `[upload]` log entries written when a guest uploads a file to a
+/// file request. Regular API uploads are ignored.
+fn parse_file_request_uploads(logs: &str) -> Vec<FileRequestUploadEvent> {
+    let mut events = Vec::new();
+    for line in logs.lines() {
+        let Some((stamp, rest)) = line.split_once("   [upload] ") else {
+            continue;
+        };
+        let Some(uploaded_at) = log_timestamp(stamp) else {
+            continue;
+        };
+        let Some(marker) = rest.rfind(", uploaded to file request ") else {
+            continue;
+        };
+        let (head, tail) = rest.split_at(marker);
+        let Some(id_position) = head.rfind(", ID ") else {
+            continue;
+        };
+        let name = head[..id_position].trim();
+        let id = head[id_position + 5..].trim();
+        if name.is_empty() || id.is_empty() {
+            continue;
+        }
+        let tail = &tail[", uploaded to file request ".len()..];
+        let Some((request_id, rest)) = tail.split_once(" (") else {
+            continue;
+        };
+        let Some(owner_position) = rest.rfind("), owned by ") else {
+            continue;
+        };
+        let request_name = rest[..owner_position].trim();
+        if request_id.trim().is_empty() || request_name.is_empty() {
+            continue;
+        }
+        events.push(FileRequestUploadEvent {
+            id: id.to_string(),
+            name: name.to_string(),
+            request_id: request_id.trim().to_string(),
+            request_name: request_name.to_string(),
+            uploaded_at,
+        });
+    }
+    events.sort_by_key(|event| event.uploaded_at);
     events
 }
 
@@ -591,22 +652,32 @@ pub async fn fetch_download_events(
         return Err(map_status(status, &body));
     }
     let parsed: LogsResponse = serde_json::from_str(&body)?;
-    let events = if after <= 0 {
-        // The first poll only establishes a cursor; historical downloads must
-        // not trigger notifications.
-        Vec::new()
+    let (events, file_request_uploads) = if after <= 0 {
+        // The first poll only establishes a cursor; historical downloads and
+        // file request uploads must not trigger notifications.
+        (Vec::new(), Vec::new())
     } else {
-        parse_download_events(&parsed.entries)
-            .into_iter()
-            .filter(|event| event.downloaded_at >= after)
-            .collect()
+        (
+            parse_download_events(&parsed.entries)
+                .into_iter()
+                .filter(|event| event.downloaded_at >= after)
+                .collect(),
+            parse_file_request_uploads(&parsed.entries)
+                .into_iter()
+                .filter(|event| event.uploaded_at >= after)
+                .collect(),
+        )
     };
     let cursor = if parsed.timestamp > 0 {
         parsed.timestamp
     } else {
         chrono::Utc::now().timestamp()
     };
-    Ok(DownloadPoll { events, cursor })
+    Ok(DownloadPoll {
+        events,
+        file_request_uploads,
+        cursor,
+    })
 }
 
 #[cfg(test)]
@@ -688,6 +759,35 @@ Sat, 28 Nov 2026 09:30:00 UTC   [download] second.zip, ID def456, Useragent two\
         assert_eq!(events[1].ip, None);
         assert_eq!(events[1].id, "def456");
         assert!(events[0].downloaded_at < events[1].downloaded_at);
+    }
+
+    #[test]
+    fn parses_file_request_upload_events() {
+        let logs =
+            "Fri, 27 Nov 2026 10:00:00 UTC   [upload] report, final.pdf, ID abc123, uploaded to file request frq1 (Team documents), owned by Alice (user #2) \n\
+Sat, 28 Nov 2026 09:30:00 UTC   [upload] own.pdf, ID def456, uploaded by Alice (user #2)\n";
+        let events = parse_file_request_uploads(logs);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, "abc123");
+        assert_eq!(events[0].name, "report, final.pdf");
+        assert_eq!(events[0].request_id, "frq1");
+        assert_eq!(events[0].request_name, "Team documents");
+        assert_eq!(events[0].uploaded_at, 1_795_773_600);
+    }
+
+    #[test]
+    fn parses_parentheses_inside_the_file_request_name() {
+        let logs = "Fri, 27 Nov 2026 10:00:00 UTC   [upload] scan.pdf, ID abc123, uploaded to file request frq1 (Contracts (2026)), owned by Alice (user #2) \n";
+        let events = parse_file_request_uploads(logs);
+        assert_eq!(events[0].request_name, "Contracts (2026)");
+    }
+
+    #[test]
+    fn ignores_malformed_file_request_upload_entries() {
+        let logs = "Fri, 27 Nov 2026 10:00:00 UTC   [upload] broken.pdf, ID abc123, uploaded by Alice (user #2)\n\
+not a log line\n\
+Fri, 27 Nov 2026 10:00:00 UTC   [upload] no-id.pdf, uploaded to file request frq1 (Team), owned by Alice (user #2) \n";
+        assert!(parse_file_request_uploads(logs).is_empty());
     }
 
     #[test]

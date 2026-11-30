@@ -8,6 +8,7 @@ import FileRequestDialog from "./FileRequestDialog";
 
 interface Props {
   identity: ConnectionIdentity;
+  revision: number;
   t: (key: string, values?: Record<string, string | number>) => string;
   transitioning: boolean;
   onToast: (message: string) => void;
@@ -37,6 +38,7 @@ function sortRequests(requests: FileRequest[]): FileRequest[] {
 
 export default function FileRequests({
   identity,
+  revision,
   t,
   transitioning,
   onToast,
@@ -91,7 +93,7 @@ export default function FileRequests({
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, revision]);
 
   const permissionDenied = error === "unauthorized" || error === "forbidden";
 

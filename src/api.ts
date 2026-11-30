@@ -330,7 +330,11 @@ export async function pollDownloads(
   after: number,
 ): Promise<DownloadPoll> {
   if (isDesktop) return invoke<DownloadPoll>("poll_downloads", { identity, after });
-  return { events: [], cursor: Math.floor(Date.now() / 1000) };
+  return {
+    events: [],
+    fileRequestUploads: [],
+    cursor: Math.floor(Date.now() / 1000),
+  };
 }
 
 export async function pasteImage(): Promise<PickedImage | null> {

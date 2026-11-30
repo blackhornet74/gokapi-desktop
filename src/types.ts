@@ -53,8 +53,17 @@ export interface DownloadEvent {
   downloadedAt: number;
 }
 
+export interface FileRequestUploadEvent {
+  id: string;
+  name: string;
+  requestId: string;
+  requestName: string;
+  uploadedAt: number;
+}
+
 export interface DownloadPoll {
   events: DownloadEvent[];
+  fileRequestUploads: FileRequestUploadEvent[];
   cursor: number;
 }
 

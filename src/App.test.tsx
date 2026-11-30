@@ -165,7 +165,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   api.bootstrap.mockResolvedValue(boot);
   api.syncHistory.mockImplementation(async (identity) => identity.connectionRevision === a.connectionRevision ? historyA : historyB);
-  api.pollDownloads.mockResolvedValue({ events: [], cursor: 1 });
+  api.pollDownloads.mockResolvedValue({ events: [], fileRequestUploads: [], cursor: 1 });
   api.saveConnection.mockResolvedValue(newConnection);
   api.listFileRequests.mockResolvedValue([fileRequest]);
   api.saveFileRequest.mockImplementation(async (_identity, draft) => ({
@@ -534,7 +534,7 @@ describe("download alerts", () => {
     plugin.permission.mockResolvedValue(true);
     api.pollDownloads.mockImplementation(async (_identity, after) =>
       after === 0
-        ? { events: [], cursor: 100 }
+        ? { events: [], fileRequestUploads: [], cursor: 100 }
         : {
             events: [
               {
@@ -544,6 +544,7 @@ describe("download alerts", () => {
                 downloadedAt: 101,
               },
             ],
+            fileRequestUploads: [],
             cursor: 101,
           },
     );
@@ -557,6 +558,35 @@ describe("download alerts", () => {
     expect(plugin.notify).toHaveBeenCalledWith({
       title: "File downloaded",
       body: "only-a.pdf — from 203.0.113.7",
+    });
+  });
+
+  it("notifies each file uploaded to a file request only once", async () => {
+    vi.useFakeTimers();
+    plugin.permission.mockResolvedValue(true);
+    const event = {
+      id: "guest-file",
+      name: "contract.pdf",
+      requestId: "request-1",
+      requestName: "Team documents",
+      uploadedAt: 101,
+    };
+    api.pollDownloads.mockImplementation(async (_identity, after) =>
+      after === 0
+        ? { events: [], fileRequestUploads: [], cursor: 100 }
+        : { events: [], fileRequestUploads: [event], cursor: 101 },
+    );
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(plugin.notify).toHaveBeenCalledTimes(1);
+    expect(plugin.notify).toHaveBeenCalledWith({
+      title: "File received",
+      body: "contract.pdf — file request “Team documents”",
     });
   });
 });

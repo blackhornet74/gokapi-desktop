@@ -207,9 +207,11 @@ const en: Messages = {
   notifyDoneBody: "{count} link(s) copied to the clipboard.",
   notifyDownloadTitle: "File downloaded",
   notifyDownloadBody: "{name} — from {ip}",
-  notifyDownloadNoIp: "{name} — IP not available",
+  notifyDownloadNoIp: "{name} - IP not available",
+  notifyFileRequestTitle: "File received",
+  notifyFileRequestBody: "{name} — file request “{request}”",
   downloadAlertsPermission:
-    "Download notifications require the Manage logs permission on the API key.",
+    "Download and file request notifications require the Manage logs permission on the API key.",
 
   errors: {
     invalid_url: "The server URL is not valid.",
@@ -445,9 +447,11 @@ const it: Messages = {
   notifyDoneBody: "{count} link copiati negli appunti.",
   notifyDownloadTitle: "File scaricato",
   notifyDownloadBody: "{name} — da {ip}",
-  notifyDownloadNoIp: "{name} — IP non disponibile",
+  notifyDownloadNoIp: "{name} - IP non disponibile",
+  notifyFileRequestTitle: "File ricevuto",
+  notifyFileRequestBody: "{name} — richiesta “{request}”",
   downloadAlertsPermission:
-    "Le notifiche di download richiedono il permesso Gestisci log sulla chiave API.",
+    "Le notifiche di download e delle richieste di file richiedono il permesso Gestisci log sulla chiave API.",
 
   errors: {
     invalid_url: "L'URL del server non è valido.",

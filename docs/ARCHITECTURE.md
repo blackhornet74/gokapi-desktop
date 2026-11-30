@@ -138,6 +138,9 @@ Capabilities are restricted to the main window in
    arbitrary address.
 5. Deleting a file request also deletes its uploaded files on the server, so
    the renderer refreshes the Sent list afterwards.
+6. The notification poll also parses `[upload]` log entries that name a file
+   request. Each new upload produces one native notification and refreshes the
+   open file request list; this requires the `Logs` permission.
 
 ### Sent synchronization
 
@@ -335,15 +338,16 @@ codes and local logs.
 - Rust 1.90 or newer (the declared and actually required minimum for the
   resolved Tauri toolchain).
 - API key needs `Upload` and `View`; `Delete` for deletion, `Manage file
-  requests` for the file requests section, and `Logs` for last-download times.
+  requests` for the file requests section, and `Logs` for last-download times
+  and file request upload notifications.
 - End-to-end encrypted uploads (Gokapi encryption level 3) are not supported
   by the REST API used here.
 - Windows 10/11, Linux x64/ARM64, macOS 12+ Apple Silicon are the release
   targets; builds are unsigned by the OS vendor.
 - No automated integration environment with a live Gokapi server is included.
 - The current version fields (`package.json`, `Cargo.toml`, `tauri.conf.json`)
-  are `0.1.3`; this release contains the post-`v0.1.0` fixes and the file
-  requests section.
+  are `0.1.4`; this release contains the post-`v0.1.0` fixes, the file
+  requests section and its upload notifications.
 
 ## 9. Known limitations and incomplete work
 

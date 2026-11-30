@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { firstDownloadAlerts } from "./downloads";
-import type { DownloadEvent, HistoryEntry } from "./types";
+import { fileRequestUploadAlerts, firstDownloadAlerts } from "./downloads";
+import type { DownloadEvent, FileRequestUploadEvent, HistoryEntry } from "./types";
 
 const identity = {
   serverUrl: "https://files.example.com/",
@@ -22,6 +22,31 @@ function entry(id: string, downloads: number): HistoryEntry {
 function event(id: string, ip: string | null, downloadedAt = 100): DownloadEvent {
   return { id, name: `${id}.pdf`, ip, downloadedAt };
 }
+
+function upload(id: string, uploadedAt = 100): FileRequestUploadEvent {
+  return {
+    id,
+    name: `${id}.pdf`,
+    requestId: "request-1",
+    requestName: "Team documents",
+    uploadedAt,
+  };
+}
+
+describe("fileRequestUploadAlerts", () => {
+  it("returns each received file once in upload order", () => {
+    const notified = new Set<string>();
+    const alerts = fileRequestUploadAlerts(
+      [upload("b", 102), upload("a", 101), upload("b", 103)],
+      notified,
+    );
+    expect(alerts.map((event) => event.id)).toEqual(["a", "b"]);
+    expect(notified.has("a")).toBe(true);
+    expect(notified.has("b")).toBe(true);
+
+    expect(fileRequestUploadAlerts([upload("a")], notified)).toEqual([]);
+  });
+});
 
 describe("firstDownloadAlerts", () => {
   it("returns only the first download of a known file with no previous downloads", () => {

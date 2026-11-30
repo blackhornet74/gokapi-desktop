@@ -274,7 +274,8 @@ Known product limitations and incomplete areas:
   browsed or downloaded from the request view.
 - No chunked/resumable uploads; one streaming multipart request is used.
 - The upload queue is not persisted across restarts.
-- Last-download time depends on `Logs` permission and retained server logs.
+- Last-download time and file request upload notifications depend on `Logs`
+  permission and retained server logs.
 - Sync requires `View`; without it the local cache remains with a warning.
 - `remove_history` and `save_settings`/`save_api_key` commands were removed from
   the IPC surface; connection changes now use `save_connection`.
