@@ -24,14 +24,15 @@ Gokapi Desktop creates expiring download links without opening the web interface
 - Server-synchronized Sent list with download count, last-download time and expiry, with multi-select and bulk delete from the server
 - File requests section: list, create, edit and delete public upload requests, then copy or open the upload link
 - Native notification when someone uploads a file to a file request
-- Tray icon, native notifications for uploads, first downloads and file request uploads, optional autostart
+- Download shared files from Sent with a native save dialog, and expand each file request to download received files individually or as a ZIP
+- Tray icon, native notifications for uploads, first downloads and file request uploads, optional autostart; clicking a notification brings the window back to the foreground
 - English and Italian interface
 - Automatic updates signed with a minisign key
 
 ## Requirements
 
 - Gokapi **2.2 or newer** with the API enabled
-- An API key with **Upload** and **View** permissions (View keeps the Sent list in sync with the server); add **Delete** to remove files, **Manage file requests** to manage upload requests, and **Manage logs** (Logs) to show last-download times and receive first-download and file request upload notifications. Enable **Save IP** on the Gokapi server to include the client address in download notifications.
+- An API key with **Upload** and **View** permissions (View keeps the Sent list in sync with the server); add **Delete** to remove files, **Download** to download received files from file requests, **Manage file requests** to manage upload requests, and **Manage logs** (Logs) to show last-download times and receive first-download and file request upload notifications. Enable **Save IP** on the Gokapi server to include the client address in download notifications.
 
 End-to-end encrypted uploads (Gokapi encryption level 3) are **not supported** by the API. Use the official [Gokapi CLI](https://github.com/Forceu/Gokapi) for those uploads.
 
@@ -119,7 +120,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Release
 
-Push a tag such as `v0.1.4`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
+Push a tag such as `v0.1.5`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
 
 Required repository secrets:
 

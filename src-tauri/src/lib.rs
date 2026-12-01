@@ -15,7 +15,7 @@ use tauri::{Emitter, Manager, WindowEvent};
 
 use state::AppState;
 
-fn show_main(app: &tauri::AppHandle) {
+pub(crate) fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -102,6 +102,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::show_main_window,
             commands::bootstrap,
             commands::save_connection,
             commands::verify_server,
@@ -115,6 +116,8 @@ pub fn run() {
             commands::save_file_request,
             commands::delete_file_request,
             commands::open_public_url,
+            commands::download_file,
+            commands::download_files,
             commands::paste_image,
             commands::paste_text,
             commands::discard_temp,

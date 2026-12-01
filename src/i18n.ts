@@ -86,6 +86,10 @@ const en: Messages = {
 
   historyTitle: "Sent",
   historyEmpty: "Links you send are filed here.",
+  download: "Download",
+  downloadingFile: "Downloading…",
+  saveFileTitle: "Save file",
+  downloadedTo: "Saved to {path}",
   copy: "Copy link",
   copied: "Link copied",
   removeLocal: "Remove from history",
@@ -130,7 +134,7 @@ const en: Messages = {
   requestsTab: "File requests",
   fileRequestsTitle: "File requests",
   fileRequestsHint:
-    "Create upload links and collect files from other people. Received files appear in Sent.",
+    "Create upload links and collect files from other people. Received files appear under each request.",
   fileRequestNew: "New request",
   fileRequestEmpty: "No file requests yet.",
   fileRequestEmptyHint: "Create a request and share its public link.",
@@ -141,6 +145,10 @@ const en: Messages = {
   fileRequestNoSizeLimit: "no size limit",
   fileRequestLastUpload: "last upload {time}",
   fileRequestNoUploads: "no uploads yet",
+  fileRequestFilesEmpty: "No files uploaded yet.",
+  fileRequestFilesUnavailable:
+    "The uploaded file list could not be loaded. It requires the View permission on the API key.",
+  fileRequestDownloadAll: "Download all (ZIP)",
   fileRequestCopyLink: "Copy link",
   fileRequestOpen: "Open upload page",
   fileRequestEdit: "Edit",
@@ -238,6 +246,8 @@ const en: Messages = {
     timeout: "The request timed out.",
     unknown: "Something went wrong.",
     clipboard: "Could not copy to the clipboard.",
+    download_permission:
+      "Downloading files requires the Download permission on the API key.",
     file_request_limits:
       "The server rejected these limits. With a non-admin API key, set a file count and size within the server's guest limits.",
   },
@@ -327,6 +337,10 @@ const it: Messages = {
 
   historyTitle: "Inviati",
   historyEmpty: "I link inviati finiscono qui.",
+  download: "Scarica",
+  downloadingFile: "Scaricamento…",
+  saveFileTitle: "Salva file",
+  downloadedTo: "Salvato in {path}",
   copy: "Copia link",
   copied: "Link copiato",
   removeLocal: "Rimuovi dalla cronologia",
@@ -370,7 +384,7 @@ const it: Messages = {
   requestsTab: "Richieste di file",
   fileRequestsTitle: "Richieste di file",
   fileRequestsHint:
-    "Crea link di caricamento e raccogli file da altre persone. I file ricevuti compaiono in Inviati.",
+    "Crea link di caricamento e raccogli file da altre persone. I file ricevuti compaiono sotto ogni richiesta.",
   fileRequestNew: "Nuova richiesta",
   fileRequestEmpty: "Nessuna richiesta di file.",
   fileRequestEmptyHint: "Crea una richiesta e condividine il link pubblico.",
@@ -381,6 +395,10 @@ const it: Messages = {
   fileRequestNoSizeLimit: "nessun limite di dimensione",
   fileRequestLastUpload: "ultimo caricamento {time}",
   fileRequestNoUploads: "nessun caricamento",
+  fileRequestFilesEmpty: "Nessun file caricato.",
+  fileRequestFilesUnavailable:
+    "Impossibile caricare l'elenco dei file. Richiede il permesso View sulla chiave API.",
+  fileRequestDownloadAll: "Scarica tutto (ZIP)",
   fileRequestCopyLink: "Copia link",
   fileRequestOpen: "Apri pagina di caricamento",
   fileRequestEdit: "Modifica",
@@ -478,6 +496,8 @@ const it: Messages = {
     timeout: "La richiesta è scaduta.",
     unknown: "Si è verificato un errore.",
     clipboard: "Impossibile copiare negli appunti.",
+    download_permission:
+      "Per scaricare i file serve il permesso Download sulla chiave API.",
     file_request_limits:
       "Il server ha rifiutato questi limiti. Con una chiave API non amministratore, indica un numero di file e una dimensione entro le quote ospite del server.",
   },

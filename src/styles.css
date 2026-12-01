@@ -839,6 +839,46 @@ label.check strong {
   gap: 14px;
 }
 
+.request-files {
+  list-style: none;
+  margin: 4px 0 0 10px;
+  padding: 2px 0 0 14px;
+  border-left: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.request-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.request-file-name {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.request-file-meta {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.request-files-empty {
+  margin: 2px 0 0 10px;
+  padding-left: 14px;
+  border-left: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
 .queue-empty {
   flex: 1;
   display: grid;

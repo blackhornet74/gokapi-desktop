@@ -276,6 +276,8 @@ Known product limitations and incomplete areas:
 - The upload queue is not persisted across restarts.
 - Last-download time and file request upload notifications depend on `Logs`
   permission and retained server logs.
+- Downloads from the file request view require the `Download` permission on
+  the API key; Sent links open the public Gokapi download page instead.
 - Sync requires `View`; without it the local cache remains with a warning.
 - `remove_history` and `save_settings`/`save_api_key` commands were removed from
   the IPC surface; connection changes now use `save_connection`.

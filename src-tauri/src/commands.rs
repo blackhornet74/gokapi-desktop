@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager, State};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::CommandError;
-use crate::file_requests::{self, FileRequest, FileRequestDraft};
+use crate::file_requests::{self, FileRequest, FileRequestDraft, FileRequestList};
 use crate::gokapi::{self, DeleteOutcome, UploadOptions};
 use crate::state::{
     AppState, ConnectionIdentity, ConnectionSnapshot, ConnectionView, HistoryEntry,
@@ -133,6 +133,11 @@ fn validated(mut settings: Settings) -> Result<Settings, CommandError> {
     }
     .into();
     Ok(settings)
+}
+
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) {
+    crate::show_main(&app);
 }
 
 #[tauri::command]
@@ -458,7 +463,7 @@ pub async fn poll_downloads(
 pub async fn list_file_requests(
     state: State<'_, AppState>,
     identity: ConnectionIdentity,
-) -> Result<Vec<FileRequest>, CommandError> {
+) -> Result<FileRequestList, CommandError> {
     let snapshot = state.current_snapshot(&identity)?;
     let server = gokapi::normalize_server(&snapshot.identity.server_url)?;
     file_requests::list(&server, &snapshot.api_key).await
@@ -615,6 +620,39 @@ pub fn open_public_url(state: State<'_, AppState>, url: String) -> Result<(), Co
     // The URL contains the file-request upload key; keep opener diagnostics
     // free of the URL.
     opener::open(requested.as_str()).map_err(|_| CommandError::new("io"))
+}
+
+#[tauri::command]
+pub async fn download_file(
+    state: State<'_, AppState>,
+    identity: ConnectionIdentity,
+    id: String,
+    destination: String,
+) -> Result<(), CommandError> {
+    let snapshot = state.current_snapshot(&identity)?;
+    let server = gokapi::normalize_server(&snapshot.identity.server_url)?;
+    gokapi::download_file_to(&server, &snapshot.api_key, &id, Path::new(&destination)).await
+}
+
+#[tauri::command]
+pub async fn download_files(
+    state: State<'_, AppState>,
+    identity: ConnectionIdentity,
+    ids: Vec<String>,
+    name: String,
+    destination: String,
+) -> Result<(), CommandError> {
+    let snapshot = state.current_snapshot(&identity)?;
+    let server = gokapi::normalize_server(&snapshot.identity.server_url)?;
+    let filename = zip::sanitize_archive_name(Some(&name));
+    gokapi::download_zip_to(
+        &server,
+        &snapshot.api_key,
+        &ids,
+        &filename,
+        Path::new(&destination),
+    )
+    .await
 }
 
 #[tauri::command]

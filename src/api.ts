@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { writeText as tauriWriteText } from "@tauri-apps/plugin-clipboard-manager";
+import { save as tauriSave } from "@tauri-apps/plugin-dialog";
 import { sameIdentity } from "./history";
 import { sameServerUrl } from "./url";
 import type {
@@ -11,6 +12,7 @@ import type {
   DownloadPoll,
   FileRequest,
   FileRequestDraft,
+  FileRequestList,
   HistoryEntry,
   PickedImage,
   SaveConnectionResult,
@@ -51,6 +53,20 @@ let mockFileRequests: FileRequest[] = [
     lastUpload: Math.floor(Date.now() / 1000) - 3_600,
     publicUrl:
       "https://files.example.com/publicUpload?id=demo-request&key=demo-upload-key",
+    files: [
+      {
+        id: "demo-file-1",
+        name: "contract.pdf",
+        sizeBytes: 1_400_000,
+        uploadDate: Math.floor(Date.now() / 1000) - 3_600,
+      },
+      {
+        id: "demo-file-2",
+        name: "notes.txt",
+        sizeBytes: 1_000_000,
+        uploadDate: Math.floor(Date.now() / 1000) - 7_200,
+      },
+    ],
   },
 ];
 
@@ -111,6 +127,10 @@ export async function copyText(text: string, canCopy: () => boolean): Promise<bo
     }
   }
   return true;
+}
+
+export async function showMainWindow(): Promise<void> {
+  if (isDesktop) return invoke<void>("show_main_window");
 }
 
 export async function bootstrap(): Promise<Bootstrap> {
@@ -272,11 +292,17 @@ export async function syncHistory(identity: ConnectionIdentity): Promise<SyncRes
   };
 }
 
-export async function listFileRequests(identity: ConnectionIdentity): Promise<FileRequest[]> {
-  if (isDesktop) return invoke<FileRequest[]>("list_file_requests", { identity });
+export async function listFileRequests(identity: ConnectionIdentity): Promise<FileRequestList> {
+  if (isDesktop) return invoke<FileRequestList>("list_file_requests", { identity });
   if (!mockCurrent(identity)) throw { code: "stale_connection" };
   await wait(200);
-  return mockFileRequests.map((request) => ({ ...request }));
+  return {
+    requests: mockFileRequests.map((request) => ({
+      ...request,
+      files: request.files.map((file) => ({ ...file })),
+    })),
+    filesAvailable: true,
+  };
 }
 
 export async function saveFileRequest(
@@ -302,6 +328,7 @@ export async function saveFileRequest(
     creationDate: existing?.creationDate ?? Math.floor(Date.now() / 1000),
     lastUpload: existing?.lastUpload ?? 0,
     publicUrl: mockFileRequestUrl(id),
+    files: existing?.files ?? [],
   };
   mockFileRequests = [
     saved,
@@ -323,6 +350,37 @@ export async function deleteFileRequest(
 export async function openPublicUrl(url: string): Promise<void> {
   if (isDesktop) return invoke<void>("open_public_url", { url });
   window.open(url, "_blank", "noopener");
+}
+
+export async function chooseDownloadPath(
+  defaultName: string,
+  title: string,
+): Promise<string | null> {
+  if (isDesktop) return tauriSave({ defaultPath: defaultName, title });
+  return `/tmp/${defaultName}`;
+}
+
+export async function downloadRemote(
+  identity: ConnectionIdentity,
+  id: string,
+  destination: string,
+): Promise<void> {
+  if (isDesktop) return invoke<void>("download_file", { identity, id, destination });
+  if (!mockCurrent(identity)) throw { code: "stale_connection" };
+  await wait(700);
+}
+
+export async function downloadRemoteFiles(
+  identity: ConnectionIdentity,
+  ids: string[],
+  name: string,
+  destination: string,
+): Promise<void> {
+  if (isDesktop) {
+    return invoke<void>("download_files", { identity, ids, name, destination });
+  }
+  if (!mockCurrent(identity)) throw { code: "stale_connection" };
+  await wait(700);
 }
 
 export async function pollDownloads(

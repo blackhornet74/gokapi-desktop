@@ -1,14 +1,17 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
 use futures_util::StreamExt;
 use reqwest::multipart::{Form, Part};
 use reqwest::Body;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -173,6 +176,122 @@ pub(crate) fn same_origin(base: &Url, candidate: &Url) -> bool {
     base.scheme() == candidate.scheme()
         && host(base) == host(candidate)
         && base.port_or_known_default() == candidate.port_or_known_default()
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+}
+
+fn header_text(value: &str) -> String {
+    if value.is_ascii() {
+        value.to_string()
+    } else {
+        format!("base64:{}", BASE64.encode(value))
+    }
+}
+
+fn map_download_status(status: reqwest::StatusCode, body: &str) -> CommandError {
+    let error = map_status(status, body);
+    if error.code == "unauthorized" || error.code == "forbidden" {
+        CommandError::new("download_permission")
+    } else {
+        error
+    }
+}
+
+async fn finish_download(
+    destination: &Path,
+    response: reqwest::Response,
+) -> Result<(), CommandError> {
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.map_err(map_reqwest)?;
+        return Err(map_download_status(status, &body));
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| CommandError::new("unsupported"))?;
+    if !parent.as_os_str().is_empty() && !parent.is_dir() {
+        return Err(CommandError::io("destination directory does not exist"));
+    }
+    let file_name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| CommandError::new("unsupported"))?;
+    if file_name.is_empty() || destination.is_dir() {
+        return Err(CommandError::new("unsupported"));
+    }
+    let temporary =
+        destination.with_file_name(format!(".gokapi-{}.part", uuid::Uuid::new_v4().simple()));
+    let result = async {
+        let mut file = tokio::fs::File::create(&temporary).await?;
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(map_reqwest)?;
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        drop(file);
+        if destination.exists() {
+            tokio::fs::remove_file(destination).await?;
+        }
+        tokio::fs::rename(&temporary, destination).await?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temporary).await;
+    }
+    result
+}
+
+pub async fn download_file_to(
+    server: &Url,
+    key: &str,
+    id: &str,
+    destination: &Path,
+) -> Result<(), CommandError> {
+    if !valid_id(id) {
+        return Err(CommandError::new("unsupported"));
+    }
+    let endpoint = server
+        .join(&format!("api/files/download/{id}"))
+        .map_err(|_| CommandError::new("invalid_url"))?;
+    let response = client(Duration::from_secs(1800))?
+        .get(endpoint)
+        .header("apikey", key)
+        .send()
+        .await
+        .map_err(map_reqwest)?;
+    finish_download(destination, response).await
+}
+
+pub async fn download_zip_to(
+    server: &Url,
+    key: &str,
+    ids: &[String],
+    filename: &str,
+    destination: &Path,
+) -> Result<(), CommandError> {
+    if ids.is_empty() || !ids.iter().all(|id| valid_id(id)) {
+        return Err(CommandError::new("unsupported"));
+    }
+    let endpoint = server
+        .join("api/files/downloadzip")
+        .map_err(|_| CommandError::new("invalid_url"))?;
+    let response = client(Duration::from_secs(1800))?
+        .get(endpoint)
+        .header("apikey", key)
+        .header("ids", ids.join(","))
+        .header("filename", header_text(filename))
+        .send()
+        .await
+        .map_err(map_reqwest)?;
+    finish_download(destination, response).await
 }
 
 pub async fn probe(server: &Url, key: &str) -> Result<ServerInfo, CommandError> {

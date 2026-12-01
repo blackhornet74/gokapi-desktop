@@ -9,6 +9,7 @@ interface Props {
   entries: HistoryEntry[];
   t: (key: string, values?: Record<string, string | number>) => string;
   onCopy: (entry: HistoryEntry) => void;
+  onDownload: (entry: HistoryEntry) => void;
   onDelete: (entry: HistoryEntry) => void;
   onBulkDelete: (entries: HistoryEntry[]) => void;
   onRefresh: () => void;
@@ -18,6 +19,7 @@ interface Props {
   syncWarning: string | null;
   deleteEnabled: boolean;
   transitioning: boolean;
+  downloadingId: string | null;
 }
 
 function formatTime(value: string): string {
@@ -30,6 +32,7 @@ export default function HistoryList({
   entries,
   t,
   onCopy,
+  onDownload,
   onDelete,
   onBulkDelete,
   onRefresh,
@@ -39,6 +42,7 @@ export default function HistoryList({
   syncWarning,
   deleteEnabled,
   transitioning,
+  downloadingId,
 }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selectAll = useRef<HTMLInputElement>(null);
@@ -168,6 +172,13 @@ export default function HistoryList({
                     <span className={expiryClass}>{expiryLabel}</span>
                   </div>
                   <div className="history-actions">
+                    <button
+                      className="link small"
+                      disabled={transitioning || downloadingId !== null}
+                      onClick={() => onDownload(entry)}
+                    >
+                      {downloadingId === entry.id ? t("downloadingFile") : t("download")}
+                    </button>
                     <button className="link small" disabled={transitioning} onClick={() => onCopy(entry)}>
                       {t("copy")}
                     </button>

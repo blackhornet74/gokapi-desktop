@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import {
+  isPermissionGranted,
+  onAction,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
 import { enable as enableAutostart, disable as disableAutostart } from "@tauri-apps/plugin-autostart";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check as checkUpdate } from "@tauri-apps/plugin-updater";
@@ -11,7 +16,7 @@ import { translate } from "./i18n";
 import { filterActivePaths } from "./dedupe";
 import { suggestArchiveName } from "./archive";
 import { connectionIdentity, currentHistory, sameIdentity } from "./history";
-import { fileRequestUploadAlerts, firstDownloadAlerts } from "./downloads";
+import { fileRequestUploadAlerts, firstDownloadAlerts, suggestedFileName } from "./downloads";
 import { clampUploadLimit } from "./numbers";
 import { sameServerUrl } from "./url";
 import type {
@@ -77,6 +82,7 @@ export default function App() {
   const [archivePrompt, setArchivePrompt] = useState<ArchivePrompt | null>(null);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [logsAvailable, setLogsAvailable] = useState(true);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [historyDurable, setHistoryDurable] = useState(false);
@@ -197,6 +203,7 @@ export default function App() {
       notifiedUploads.current.clear();
       setLogsAvailable(true);
       setSyncWarning(null);
+      setDownloadingId(null);
       if (previous) {
         runningRef.current = null;
         currentRef.current = null;
@@ -256,6 +263,27 @@ export default function App() {
     }, refreshSeconds * 1000);
     return () => window.clearInterval(timer);
   }, [boot, refreshHistory, refreshSeconds]);
+
+  useEffect(() => {
+    if (!api.isDesktop) return;
+    let disposed = false;
+    let listener: Awaited<ReturnType<typeof onAction>> | undefined;
+    void onAction((event) => {
+      if (disposed || event.actionId !== "tap") return;
+      void api.showMainWindow().catch(() => {});
+    })
+      .then((registered) => {
+        if (disposed) void registered.unregister();
+        else listener = registered;
+      })
+      .catch(() => {
+        /* clicking the notification is optional */
+      });
+    return () => {
+      disposed = true;
+      if (listener) void listener.unregister();
+    };
+  }, []);
 
   useEffect(() => {
     if (!api.isDesktop) return;
@@ -735,6 +763,41 @@ export default function App() {
     [isCurrent, showToast, t],
   );
 
+  const downloadLink = useCallback(
+    async (entry: HistoryEntry) => {
+      const sequence = actionSequence.current;
+      if (!isCurrent(entry, sequence)) return;
+      try {
+        const destination = await api.chooseDownloadPath(
+          suggestedFileName(entry.name, "download"),
+          t("saveFileTitle"),
+        );
+        if (!destination || !isCurrent(entry, sequence)) return;
+        setDownloadingId(entry.id);
+        try {
+          await api.downloadRemote(
+            {
+              serverUrl: entry.serverUrl,
+              connectionRevision: entry.connectionRevision,
+            },
+            entry.id,
+            destination,
+          );
+          if (isCurrent(entry, sequence)) {
+            showToast(t("downloadedTo", { path: destination }));
+          }
+        } finally {
+          if (isCurrent(entry, sequence)) setDownloadingId(null);
+        }
+      } catch (error) {
+        if (isCurrent(entry, sequence)) {
+          showToast(t(`errors.${api.errorCode(error)}`));
+        }
+      }
+    },
+    [isCurrent, showToast, t],
+  );
+
   const deleteRemote = useCallback(
     async (entry: HistoryEntry) => {
       const { id, name, serverUrl, connectionRevision } = entry;
@@ -1150,6 +1213,7 @@ export default function App() {
         entries={history}
         t={t}
         onCopy={(entry) => void copyLink(entry)}
+        onDownload={(entry) => void downloadLink(entry)}
         onDelete={(entry) => void deleteRemote(entry)}
         onBulkDelete={(entries) => void deleteSelected(entries)}
         onAddFiles={() => void pickFiles()}
@@ -1159,6 +1223,7 @@ export default function App() {
         syncWarning={syncWarning}
         deleteEnabled={historyDurable && !transitioning}
         transitioning={transitioning}
+        downloadingId={downloadingId}
       />
       </>
       ) : identity ? (

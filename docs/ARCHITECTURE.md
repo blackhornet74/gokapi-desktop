@@ -140,7 +140,15 @@ Capabilities are restricted to the main window in
    the renderer refreshes the Sent list afterwards.
 6. The notification poll also parses `[upload]` log entries that name a file
    request. Each new upload produces one native notification and refreshes the
-   open file request list; this requires the `Logs` permission.
+   open file request list; this requires the `Logs` permission. The renderer
+   listens for notification taps and calls `show_main_window`, which shows,
+   unminimizes and focuses the existing window.
+7. `/api/files/list` with `showFileRequests=true` supplies the received file
+   names, sizes and dates. Downloads stream from the authenticated
+   `/api/files/download/{id}` endpoint (single file) or
+   `/api/files/downloadzip` with the received file IDs (ZIP) into a temporary
+   file next to the native save destination, then rename it atomically; this
+   requires the `Download` permission.
 
 ### Sent synchronization
 
@@ -337,17 +345,17 @@ codes and local logs.
 - Gokapi 2.2 or newer, API enabled.
 - Rust 1.90 or newer (the declared and actually required minimum for the
   resolved Tauri toolchain).
-- API key needs `Upload` and `View`; `Delete` for deletion, `Manage file
-  requests` for the file requests section, and `Logs` for last-download times
-  and file request upload notifications.
+- API key needs `Upload` and `View`; `Delete` for deletion, `Download` for
+  downloading received files, `Manage file requests` for the file requests
+  section, and `Logs` for last-download times and file request upload
+  notifications.
 - End-to-end encrypted uploads (Gokapi encryption level 3) are not supported
   by the REST API used here.
 - Windows 10/11, Linux x64/ARM64, macOS 12+ Apple Silicon are the release
   targets; builds are unsigned by the OS vendor.
 - No automated integration environment with a live Gokapi server is included.
 - The current version fields (`package.json`, `Cargo.toml`, `tauri.conf.json`)
-  are `0.1.4`; this release contains the post-`v0.1.0` fixes, the file
-  requests section and its upload notifications.
+  are `0.1.5`; this release adds downloads from Sent and from file requests.
 
 ## 9. Known limitations and incomplete work
 

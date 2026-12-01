@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import * as api from "../api";
+import { suggestedFileName } from "../downloads";
 import { expiryState } from "../expiry";
 import { formatBytes } from "../i18n";
-import type { ConnectionIdentity, FileRequest, FileRequestDraft } from "../types";
+import type {
+  ConnectionIdentity,
+  FileRequest,
+  FileRequestDraft,
+  FileRequestFile,
+} from "../types";
 import FileRequestDialog from "./FileRequestDialog";
 
 interface Props {
@@ -46,6 +52,7 @@ export default function FileRequests({
   onRequestsChanged,
 }: Props) {
   const [requests, setRequests] = useState<FileRequest[]>([]);
+  const [filesAvailable, setFilesAvailable] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FileRequest | null>(null);
@@ -53,6 +60,7 @@ export default function FileRequests({
   const [dialogBusy, setDialogBusy] = useState(false);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
   const alive = useRef(true);
   const loadSequence = useRef(0);
   const mutationVersion = useRef(0);
@@ -80,7 +88,8 @@ export default function FileRequests({
       // A save or delete completed while this list was in flight; its result
       // is newer than the response.
       if (version !== mutationVersion.current) return;
-      setRequests(sortRequests(result));
+      setRequests(sortRequests(result.requests));
+      setFilesAvailable(result.filesAvailable);
       setError(null);
     } catch (failure) {
       if (!alive.current || sequence !== loadSequence.current) return;
@@ -123,12 +132,17 @@ export default function FileRequests({
       const saved = await api.saveFileRequest(identity, draft);
       if (!alive.current) return;
       mutationVersion.current += 1;
-      setRequests((current) =>
-        sortRequests([
-          saved,
+      setRequests((current) => {
+        const existing = current.find((request) => request.id === saved.id);
+        const merged =
+          saved.files.length === 0 && existing
+            ? { ...saved, files: existing.files }
+            : saved;
+        return sortRequests([
+          merged,
           ...current.filter((request) => request.id !== saved.id),
-        ]),
-      );
+        ]);
+      });
       setDialogOpen(false);
       setEditing(null);
       setError(null);
@@ -184,6 +198,56 @@ export default function FileRequests({
     }
   }
 
+  async function downloadFile(file: FileRequestFile) {
+    try {
+      const destination = await api.chooseDownloadPath(
+        suggestedFileName(file.name, "download"),
+        t("saveFileTitle"),
+      );
+      if (!destination || !alive.current) return;
+      setDownloading(file.id);
+      try {
+        await api.downloadRemote(identity, file.id, destination);
+        if (alive.current) {
+          onToast(t("downloadedTo", { path: destination }));
+        }
+      } finally {
+        if (alive.current) setDownloading(null);
+      }
+    } catch (failure) {
+      if (alive.current) onToast(t(`errors.${api.errorCode(failure)}`));
+    }
+  }
+
+  async function downloadAll(request: FileRequest) {
+    try {
+      const defaultName = request.name.toLowerCase().endsWith(".zip")
+        ? request.name
+        : `${request.name || "file-request"}.zip`;
+      const destination = await api.chooseDownloadPath(
+        suggestedFileName(defaultName, "file-request.zip"),
+        t("saveFileTitle"),
+      );
+      if (!destination || !alive.current) return;
+      setDownloading(`all:${request.id}`);
+      try {
+        await api.downloadRemoteFiles(
+          identity,
+          request.files.map((file) => file.id),
+          request.name,
+          destination,
+        );
+        if (alive.current) {
+          onToast(t("downloadedTo", { path: destination }));
+        }
+      } finally {
+        if (alive.current) setDownloading(null);
+      }
+    } catch (failure) {
+      if (alive.current) onToast(t(`errors.${api.errorCode(failure)}`));
+    }
+  }
+
   return (
     <section
       className="ledger-panel requests-panel"
@@ -234,6 +298,10 @@ export default function FileRequests({
             </button>
           )}
         </div>
+      )}
+
+      {!filesAvailable && requests.length > 0 && (
+        <p className="hint sync-warning">{t("fileRequestFilesUnavailable")}</p>
       )}
 
       {requests.length === 0 ? (
@@ -316,6 +384,17 @@ export default function FileRequests({
                   <span className={expiryClass}>{expiryLabel}</span>
                 </div>
                 <div className="request-actions">
+                  {request.files.length > 1 && (
+                    <button
+                      className="link small"
+                      onClick={() => void downloadAll(request)}
+                      disabled={transitioning || deleting === request.id || downloading !== null}
+                    >
+                      {downloading === `all:${request.id}`
+                        ? t("downloadingFile")
+                        : t("fileRequestDownloadAll")}
+                    </button>
+                  )}
                   {request.publicUrl ? (
                     <>
                       <button
@@ -346,6 +425,36 @@ export default function FileRequests({
                       : t("fileRequestDelete")}
                   </button>
                 </div>
+                {request.files.length > 0 ? (
+                  <ul className="request-files">
+                    {request.files.map((file) => (
+                      <li key={file.id} className="request-file">
+                        <span className="request-file-name" title={file.name}>
+                          {file.name}
+                        </span>
+                        <span className="request-file-meta">
+                          {formatBytes(file.sizeBytes)}
+                          {file.uploadDate > 0 ? ` · ${formatWhen(file.uploadDate)}` : ""}
+                        </span>
+                        <button
+                          className="link small"
+                          onClick={() => void downloadFile(file)}
+                          disabled={
+                            transitioning ||
+                            deleting === request.id ||
+                            downloading !== null
+                          }
+                        >
+                          {downloading === file.id ? t("downloadingFile") : t("download")}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="request-files-empty">
+                    {t("fileRequestFilesEmpty")}
+                  </p>
+                )}
               </li>
             );
           })}

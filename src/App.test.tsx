@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Bootstrap, DeleteResult, FileRequest, PickedImage, SaveConnectionResult, SyncResult, UploadResult } from "./types";
+import type { Bootstrap, DeleteResult, FileRequest, FileRequestList, PickedImage, SaveConnectionResult, SyncResult, UploadResult } from "./types";
 
 const api = vi.hoisted(() => {
   // The real copy helper chooses its desktop branch at module load.
@@ -27,6 +27,10 @@ const api = vi.hoisted(() => {
     saveFileRequest: vi.fn(),
     deleteFileRequest: vi.fn(),
     openPublicUrl: vi.fn(),
+    chooseDownloadPath: vi.fn(),
+    downloadRemote: vi.fn(),
+    downloadRemoteFiles: vi.fn(),
+    showMainWindow: vi.fn(),
     errorCode: (error: { code?: string }) => error?.code ?? "unknown",
   };
 });
@@ -35,9 +39,11 @@ const plugin = vi.hoisted(() => ({
   enable: vi.fn(),
   disable: vi.fn(),
   pick: vi.fn(),
+  save: vi.fn(),
   check: vi.fn(),
   permission: vi.fn(),
   notify: vi.fn(),
+  actionListener: vi.fn(),
   writeClipboard: vi.fn(),
 }));
 vi.mock("./api", async (importOriginal) => {
@@ -48,12 +54,13 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: vi.fn(async () => () => {}) }),
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: plugin.pick }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: plugin.pick, save: plugin.save }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: plugin.writeClipboard }));
 vi.mock("@tauri-apps/plugin-notification", () => ({
   isPermissionGranted: plugin.permission,
   requestPermission: vi.fn(async () => "denied"),
   sendNotification: plugin.notify,
+  onAction: plugin.actionListener,
 }));
 vi.mock("@tauri-apps/plugin-autostart", () => plugin);
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
@@ -100,6 +107,20 @@ const fileRequest: FileRequest = {
   creationDate: 100,
   lastUpload: 200,
   publicUrl: `${url}publicUpload?id=request-1&key=fixture-request-key`,
+  files: [
+    {
+      id: "request-file-1",
+      name: "contract.pdf",
+      sizeBytes: 1_400_000,
+      uploadDate: 150,
+    },
+    {
+      id: "request-file-2",
+      name: "notes.txt",
+      sizeBytes: 1_000_000,
+      uploadDate: 100,
+    },
+  ],
 };
 
 function pending<T>() {
@@ -111,6 +132,7 @@ function pending<T>() {
 
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
+let actionHandler: ((event: { actionId: string }) => void) | undefined;
 const text = () => container.textContent ?? "";
 function button(label: string, scope: ParentNode = container) {
   const match = [...scope.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === label);
@@ -167,7 +189,7 @@ beforeEach(() => {
   api.syncHistory.mockImplementation(async (identity) => identity.connectionRevision === a.connectionRevision ? historyA : historyB);
   api.pollDownloads.mockResolvedValue({ events: [], fileRequestUploads: [], cursor: 1 });
   api.saveConnection.mockResolvedValue(newConnection);
-  api.listFileRequests.mockResolvedValue([fileRequest]);
+  api.listFileRequests.mockResolvedValue({ requests: [fileRequest], filesAvailable: true });
   api.saveFileRequest.mockImplementation(async (_identity, draft) => ({
     ...fileRequest,
     ...draft,
@@ -176,6 +198,20 @@ beforeEach(() => {
     publicUrl: `${url}publicUpload?id=${draft.id ?? "request-2"}&key=fixture-request-key`,
   }));
   api.deleteFileRequest.mockResolvedValue(undefined);
+  api.chooseDownloadPath.mockResolvedValue("C:\\downloads\\file.bin");
+  api.downloadRemote.mockResolvedValue(undefined);
+  api.downloadRemoteFiles.mockResolvedValue(undefined);
+  api.showMainWindow.mockResolvedValue(undefined);
+  actionHandler = undefined;
+  plugin.actionListener.mockImplementation(async (handler) => {
+    actionHandler = handler;
+    return {
+      plugin: "notification",
+      event: "actionPerformed",
+      channelId: 1,
+      unregister: vi.fn(async () => {}),
+    };
+  });
   plugin.isEnabled.mockResolvedValue(false);
   vi.stubGlobal("confirm", vi.fn(() => true));
   container = document.createElement("div");
@@ -591,6 +627,37 @@ describe("download alerts", () => {
   });
 });
 
+describe("notification actions", () => {
+  it("brings the main window forward when a notification is clicked", async () => {
+    await mount();
+    await flush();
+    expect(actionHandler).toBeTypeOf("function");
+    await act(async () => {
+      actionHandler?.({ actionId: "tap" });
+    });
+    expect(api.showMainWindow).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      actionHandler?.({ actionId: "other" });
+    });
+    expect(api.showMainWindow).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("downloads", () => {
+  it("downloads a Sent file to the selected path", async () => {
+    await mount();
+    await click("Download");
+    await flush();
+    expect(api.chooseDownloadPath).toHaveBeenCalledWith("only-a.pdf", "Save file");
+    expect(api.downloadRemote).toHaveBeenCalledWith(
+      a,
+      first.id,
+      "C:\\downloads\\file.bin",
+    );
+    expect(text()).toContain("Saved to C:\\downloads\\file.bin");
+  });
+});
+
 describe("file requests", () => {
   it("lists requests and exposes copy, open and delete actions", async () => {
     await mount();
@@ -600,6 +667,29 @@ describe("file requests", () => {
     expect(text()).toContain("Team documents");
     expect(text()).toContain("2 of 20 files");
     expect(text()).toContain("max 512 MB per file");
+    expect(text()).toContain("contract.pdf");
+    expect(text()).toContain("notes.txt");
+
+    const row = [...container.querySelectorAll("li.request-file")].find((item) =>
+      item.textContent?.includes("contract.pdf"),
+    )!;
+    await act(async () => button("Download", row).click());
+    await flush();
+    expect(api.chooseDownloadPath).toHaveBeenCalledWith("contract.pdf", "Save file");
+    expect(api.downloadRemote).toHaveBeenCalledWith(
+      a,
+      "request-file-1",
+      "C:\\downloads\\file.bin",
+    );
+
+    await click("Download all (ZIP)");
+    await flush();
+    expect(api.downloadRemoteFiles).toHaveBeenCalledWith(
+      a,
+      fileRequest.files.map((file) => file.id),
+      fileRequest.name,
+      "C:\\downloads\\file.bin",
+    );
 
     await click("Copy link");
     expect(plugin.writeClipboard).toHaveBeenCalledWith(fileRequest.publicUrl);
@@ -613,16 +703,40 @@ describe("file requests", () => {
     expect(text()).not.toContain("Team documents");
   });
 
+  it("keeps received files when a request is edited", async () => {
+    api.saveFileRequest.mockResolvedValueOnce({
+      ...fileRequest,
+      name: "Renamed request",
+      files: [],
+    });
+    await mount();
+    await click("File requests");
+    await flush();
+    const row = [...container.querySelectorAll("li.request-item")][0];
+    await act(async () => button("Edit", row).click());
+    const dialog = container.querySelector("[role=dialog]")!;
+    await inputValue(
+      dialog.querySelector<HTMLInputElement>("input:not([type])")!,
+      "Renamed request",
+    );
+    await click("Save", dialog);
+    await flush();
+    expect(text()).toContain("Renamed request");
+    expect(text()).toContain("contract.pdf");
+  });
+
   it("does not restore a request from a list that started before deletion", async () => {
-    const stale = pending<FileRequest[]>();
-    api.listFileRequests.mockResolvedValueOnce([fileRequest]).mockReturnValueOnce(stale.promise);
+    const stale = pending<FileRequestList>();
+    api.listFileRequests
+      .mockResolvedValueOnce({ requests: [fileRequest], filesAvailable: true })
+      .mockReturnValueOnce(stale.promise);
     await mount();
     await click("File requests");
     await flush();
     await click("Refresh");
     await click("Delete");
     await act(async () => {
-      stale.resolve([fileRequest]);
+      stale.resolve({ requests: [fileRequest], filesAvailable: true });
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     expect(text()).not.toContain("Team documents");

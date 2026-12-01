@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -38,6 +39,15 @@ struct ApiFileRequest {
     apikey: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRequestFile {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: i64,
+    pub upload_date: i64,
+}
+
 /// A file request as exposed to the interface. The public upload key is
 /// converted into a ready-to-share URL and never returned as a separate field.
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -54,6 +64,30 @@ pub struct FileRequest {
     pub creation_date: i64,
     pub last_upload: i64,
     pub public_url: Option<String>,
+    pub files: Vec<FileRequestFile>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRequestList {
+    pub requests: Vec<FileRequest>,
+    pub files_available: bool,
+}
+
+#[derive(Default, Deserialize)]
+struct ApiFile {
+    #[serde(rename = "Id", default)]
+    id: String,
+    #[serde(rename = "Name", default)]
+    name: String,
+    #[serde(rename = "SizeBytes", default)]
+    size_bytes: i64,
+    #[serde(rename = "FileRequestId", default)]
+    file_request_id: String,
+    #[serde(rename = "UploadDate", default)]
+    upload_date: i64,
+    #[serde(rename = "IsPendingDeletion", default)]
+    pending_deletion: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -83,6 +117,7 @@ impl ApiFileRequest {
             creation_date: self.creationdate,
             last_upload: self.lastupload,
             public_url,
+            files: Vec::new(),
         }
     }
 }
@@ -149,7 +184,54 @@ fn parse_list(body: &str, server: &Url) -> Result<Vec<FileRequest>, CommandError
     Ok(requests)
 }
 
-pub async fn list(server: &Url, key: &str) -> Result<Vec<FileRequest>, CommandError> {
+async fn list_files(server: &Url, key: &str) -> Result<Vec<ApiFile>, CommandError> {
+    let endpoint = server
+        .join("api/files/list")
+        .map_err(|_| CommandError::new("invalid_url"))?;
+    let response = client(Duration::from_secs(30))?
+        .get(endpoint)
+        .header("apikey", key)
+        .header("showFileRequests", "true")
+        .send()
+        .await
+        .map_err(map_reqwest)?;
+    let status = response.status();
+    let body = response.text().await.map_err(map_reqwest)?;
+    if !status.is_success() {
+        return Err(map_status(status, &body));
+    }
+    let parsed: Option<Vec<ApiFile>> = serde_json::from_str(&body)?;
+    Ok(parsed.unwrap_or_default())
+}
+
+fn attach_files(requests: &mut [FileRequest], files: Vec<ApiFile>) {
+    let mut grouped: HashMap<String, Vec<FileRequestFile>> = HashMap::new();
+    for file in files {
+        if file.file_request_id.trim().is_empty()
+            || file.id.trim().is_empty()
+            || file.name.trim().is_empty()
+            || file.pending_deletion
+        {
+            continue;
+        }
+        grouped
+            .entry(file.file_request_id)
+            .or_default()
+            .push(FileRequestFile {
+                id: file.id,
+                name: file.name,
+                size_bytes: file.size_bytes.max(0),
+                upload_date: file.upload_date,
+            });
+    }
+    for request in requests.iter_mut() {
+        let mut files = grouped.remove(&request.id).unwrap_or_default();
+        files.sort_by_key(|file| std::cmp::Reverse(file.upload_date));
+        request.files = files;
+    }
+}
+
+pub async fn list(server: &Url, key: &str) -> Result<FileRequestList, CommandError> {
     let endpoint = server
         .join("api/uploadrequest/list")
         .map_err(|_| CommandError::new("invalid_url"))?;
@@ -164,7 +246,18 @@ pub async fn list(server: &Url, key: &str) -> Result<Vec<FileRequest>, CommandEr
     if !status.is_success() {
         return Err(map_status(status, &body));
     }
-    parse_list(&body, server)
+    let mut requests = parse_list(&body, server)?;
+    // The file list needs the View permission. Keep the requests usable when
+    // it is missing, and let the interface explain why the files are absent.
+    let (files, files_available) = match list_files(server, key).await {
+        Ok(files) => (files, true),
+        Err(_) => (Vec::new(), false),
+    };
+    attach_files(&mut requests, files);
+    Ok(FileRequestList {
+        requests,
+        files_available,
+    })
 }
 
 pub async fn save(
@@ -284,6 +377,62 @@ mod tests {
         let requests = parse_list(body, &server()).unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].id, "ok");
+    }
+
+    #[test]
+    fn attaches_files_to_the_matching_request() {
+        let mut requests = parse_list(
+            r#"[{"id":"r1","creationdate":20},{"id":"r2","creationdate":10}]"#,
+            &server(),
+        )
+        .unwrap();
+        attach_files(
+            &mut requests,
+            vec![
+                ApiFile {
+                    id: "old".into(),
+                    name: "old.pdf".into(),
+                    size_bytes: 10,
+                    file_request_id: "r1".into(),
+                    upload_date: 100,
+                    pending_deletion: false,
+                },
+                ApiFile {
+                    id: "new".into(),
+                    name: "new.pdf".into(),
+                    size_bytes: 20,
+                    file_request_id: "r1".into(),
+                    upload_date: 200,
+                    pending_deletion: false,
+                },
+                ApiFile {
+                    id: "deleted".into(),
+                    name: "deleted.pdf".into(),
+                    size_bytes: 30,
+                    file_request_id: "r1".into(),
+                    upload_date: 300,
+                    pending_deletion: true,
+                },
+                ApiFile {
+                    id: "sent".into(),
+                    name: "sent.pdf".into(),
+                    size_bytes: 40,
+                    file_request_id: String::new(),
+                    upload_date: 400,
+                    pending_deletion: false,
+                },
+            ],
+        );
+        assert_eq!(requests[0].id, "r1");
+        assert_eq!(
+            requests[0]
+                .files
+                .iter()
+                .map(|file| file.id.as_str())
+                .collect::<Vec<_>>(),
+            ["new", "old"]
+        );
+        assert!(requests[1].files.is_empty());
     }
 
     #[test]

@@ -1,5 +1,14 @@
 import type { DownloadEvent, FileRequestUploadEvent, HistoryEntry } from "./types";
 
+/** Produces a portable default name for the native save dialog. */
+export function suggestedFileName(name: string, fallback: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-")
+    .replace(/[. ]+$/, "");
+  return cleaned || fallback;
+}
+
 /**
  * Returns the first download of each file that was still unknown to the user
  * (zero downloads) and has not been notified already in this session.

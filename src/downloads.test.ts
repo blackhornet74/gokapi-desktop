@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fileRequestUploadAlerts, firstDownloadAlerts } from "./downloads";
+import { fileRequestUploadAlerts, firstDownloadAlerts, suggestedFileName } from "./downloads";
 import type { DownloadEvent, FileRequestUploadEvent, HistoryEntry } from "./types";
 
 const identity = {
@@ -32,6 +32,15 @@ function upload(id: string, uploadedAt = 100): FileRequestUploadEvent {
     uploadedAt,
   };
 }
+
+describe("suggestedFileName", () => {
+  it("removes characters that are invalid in local file names", () => {
+    expect(suggestedFileName(" report: final?.pdf ", "download")).toBe(
+      "report- final-.pdf",
+    );
+    expect(suggestedFileName("... ", "download")).toBe("download");
+  });
+});
 
 describe("fileRequestUploadAlerts", () => {
   it("returns each received file once in upload order", () => {
