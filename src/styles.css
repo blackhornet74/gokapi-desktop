@@ -85,6 +85,43 @@
   }
 }
 
+:root[data-theme="christmas"] {
+  color-scheme: light;
+  --paper: #eff2e9;
+  --surface: #fffcf3;
+  --ink: #192f29;
+  --muted: #526457;
+  --rule: #c6cfbd;
+  --rule-strong: #718371;
+  --blue: #205743;
+  --blue-deep: #133e31;
+  --on-blue: #fffcf3;
+  --stamp: #9e3046;
+  --holly: #ae2139;
+}
+
+[data-theme="christmas"] .brand-mark {
+  background: url("/christmas-stamp.svg") center / contain no-repeat;
+  color: transparent;
+}
+
+[data-theme="christmas"] .wordmark {
+  color: var(--holly);
+}
+
+[data-theme="christmas"] .compose {
+  border-top-color: var(--holly);
+}
+
+[data-theme="christmas"] .dropzone::before {
+  inset: 5px 5px auto;
+  height: 5px;
+  border: 0;
+  background: repeating-linear-gradient(120deg,
+    var(--holly) 0 14px, transparent 14px 21px,
+    var(--blue) 21px 29px, transparent 29px 36px);
+}
+
 :root[data-theme="light"] {
   color-scheme: light;
 }

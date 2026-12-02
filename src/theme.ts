@@ -1,13 +1,13 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-export type ThemePreference = "system" | "light" | "dark";
+export type ThemePreference = "system" | "light" | "dark" | "christmas";
 
 const STORAGE_KEY = "gokapi.theme";
 
 type TauriInternals = { invoke?: unknown };
 
-function isThemePreference(value: string | null): value is ThemePreference {
-  return value === "system" || value === "light" || value === "dark";
+export function isThemePreference(value: string | null): value is ThemePreference {
+  return value === "system" || value === "light" || value === "dark" || value === "christmas";
 }
 
 export function loadTheme(): ThemePreference {
@@ -26,7 +26,7 @@ export function applyTheme(preference: ThemePreference): void {
   } else {
     root.dataset.theme = preference;
   }
-  void syncWindowTheme(preference);
+  void syncWindowTheme(preference === "christmas" ? "light" : preference);
 }
 
 export function changeTheme(preference: ThemePreference): void {
@@ -38,7 +38,7 @@ export function changeTheme(preference: ThemePreference): void {
   }
 }
 
-async function syncWindowTheme(preference: ThemePreference): Promise<void> {
+async function syncWindowTheme(preference: "light" | "dark" | "system"): Promise<void> {
   const internals = (window as Window & { __TAURI_INTERNALS__?: TauriInternals })
     .__TAURI_INTERNALS__;
   if (typeof internals?.invoke !== "function") return;

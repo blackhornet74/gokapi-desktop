@@ -4,7 +4,7 @@ import { isEnabled } from "@tauri-apps/plugin-autostart";
 import * as api from "../api";
 import { useDialogFocus } from "../dialogFocus";
 import { clampUploadLimit } from "../numbers";
-import { changeTheme, loadTheme, type ThemePreference } from "../theme";
+import { changeTheme, isThemePreference, loadTheme, type ThemePreference } from "../theme";
 import { isInsecureHttp, sameServerUrl } from "../url";
 import type { Bootstrap, Language, Settings } from "../types";
 
@@ -92,7 +92,7 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
   const urlInvalid = error === t("errors.invalid_url");
 
   function selectTheme(value: string) {
-    if (value !== "system" && value !== "light" && value !== "dark") return;
+    if (!isThemePreference(value)) return;
     setTheme(value);
     changeTheme(value);
   }
@@ -219,6 +219,7 @@ export default function SettingsDialog({ boot, t, onClose, onSave, onCheckUpdate
             <option value="system">{t("themeSystem")}</option>
             <option value="light">{t("themeLight")}</option>
             <option value="dark">{t("themeDark")}</option>
+            <option value="christmas">{t("themeChristmas")}</option>
           </select>
           <span className="hint">{t("themeHint")}</span>
         </label>

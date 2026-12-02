@@ -547,7 +547,7 @@ describe("autostart and updates", () => {
 });
 
 describe("appearance", () => {
-  it("applies and persists the selected theme without saving the connection", async () => {
+  it.each(["light", "christmas"])("applies and persists the %s theme without saving the connection", async (preference) => {
     await mount();
     await click("Settings");
     const dialog = container.querySelector("[role=dialog]")!;
@@ -555,11 +555,11 @@ describe("appearance", () => {
       [...select.options].some((option) => option.value === "system"),
     )!;
     await act(async () => {
-      theme.value = "light";
+      theme.value = preference;
       theme.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(document.documentElement.dataset.theme).toBe("light");
-    expect(window.localStorage.getItem("gokapi.theme")).toBe("light");
+    expect(document.documentElement.dataset.theme).toBe(preference);
+    expect(window.localStorage.getItem("gokapi.theme")).toBe(preference);
     expect(api.saveConnection).not.toHaveBeenCalled();
   });
 });
