@@ -801,6 +801,13 @@ label.check strong {
   color: var(--stamp);
 }
 
+.sent-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .requests-panel {
   display: flex;
   flex-direction: column;
@@ -1111,6 +1118,26 @@ label.check strong {
 
 .archive-modal {
   width: min(500px, 100%);
+}
+
+.release-notes {
+  width: min(620px, 100%);
+}
+
+.release-notes-body {
+  max-height: 55vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.release-notes-body ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .archive-names {

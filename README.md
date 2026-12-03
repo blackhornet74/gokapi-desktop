@@ -82,7 +82,7 @@ If the referenced credential store becomes unavailable, use **Retry** to reopen 
 
 ## Updates
 
-The app checks for updates at startup and on request from Settings. Updates are downloaded from GitHub Releases and the package is verified with the embedded minisign public key; the `latest.json` manifest provides the signature but is not itself signed. If an update fails, the current version keeps working; reinstall a previous release manually to roll back.
+The app checks for updates at startup, every six hours while it stays open, when the window returns to the foreground after 30 minutes, and on request from Settings. Updates are downloaded from GitHub Releases and the package is verified with the embedded minisign public key; the `latest.json` manifest provides the signature but is not itself signed. The manifest also carries the matching `CHANGELOG.md` section, which the app shows in a **What's new** window after the update restarts. If an update fails, the current version keeps working; reinstall a previous release manually to roll back.
 
 ### Signing key rotation
 
@@ -120,7 +120,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 ## Release
 
-Push a tag such as `v0.1.5`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
+Push a tag such as `v0.1.7`. The release workflow builds all targets, signs the update artifacts, creates a **draft** release and uploads `latest.json`. Review the draft and publish it manually.
 
 Required repository secrets:
 

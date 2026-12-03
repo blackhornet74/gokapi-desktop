@@ -39,6 +39,12 @@ import UploadQueue, { type QueueItem } from "./components/UploadQueue";
 import HistoryList from "./components/HistoryList";
 import FileRequests from "./components/FileRequests";
 import UpdateBanner from "./components/UpdateBanner";
+import ReleaseNotesDialog from "./components/ReleaseNotesDialog";
+import {
+  savePendingReleaseNotes,
+  takePendingReleaseNotes,
+  type PendingReleaseNotes,
+} from "./updateNotes";
 import ArchiveDialog from "./components/ArchiveDialog";
 
 type AvailableUpdate = NonNullable<Awaited<ReturnType<typeof checkUpdate>>>;
@@ -64,18 +70,21 @@ function holdActions() {
 }
 
 const DOWNLOAD_POLL_MS = 30_000;
+const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
+const UPDATE_FOCUS_MS = 30 * 60 * 1000;
 
 export default function App() {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [wizard, setWizard] = useState(false);
-  const [view, setView] = useState<"dispatch" | "requests">("dispatch");
+  const [view, setView] = useState<"dispatch" | "sent" | "requests">("dispatch");
   const [requestsRevision, setRequestsRevision] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateStatus>({ kind: "idle" });
+  const [releaseNotes, setReleaseNotes] = useState<PendingReleaseNotes | null>(null);
   const [days, setDays] = useState(5);
   const [downloads, setDownloads] = useState(0);
   const [password, setPassword] = useState("");
@@ -93,6 +102,11 @@ export default function App() {
   const cancelledRef = useRef(false);
   const currentRef = useRef<{ key: string; uploadId: string } | null>(null);
   const availableRef = useRef<AvailableUpdate | null>(null);
+  const updateCheckedAt = useRef(0);
+  const updateBusy = useRef(false);
+  const updateInstalling = useRef(false);
+  const updateDismissed = useRef<{ version: string; at: number } | null>(null);
+  const releaseNotesVersion = useRef<string | null>(null);
   const syncInFlight = useRef<symbol | null>(null);
   const syncQueued = useRef(false);
   const historyRevision = useRef(0);
@@ -892,20 +906,36 @@ export default function App() {
 
   const checkForUpdates = useCallback(
     async (manual: boolean) => {
-      setUpdate({ kind: "checking" });
+      if (updateBusy.current || updateInstalling.current) return;
+      updateBusy.current = true;
+      updateCheckedAt.current = Date.now();
+      if (manual) {
+        updateDismissed.current = null;
+        setUpdate({ kind: "checking" });
+      }
       try {
         const found = await checkUpdate();
         if (found) {
           availableRef.current = found;
-          setUpdate({ kind: "available", version: found.version, notes: found.body ?? undefined });
+          const dismissed = updateDismissed.current;
+          const hidden = !manual && dismissed?.version === found.version &&
+            Date.now() - dismissed.at < UPDATE_CHECK_MS;
+          setUpdate(hidden
+            ? { kind: "idle" }
+            : { kind: "available", version: found.version, notes: found.body ?? undefined });
         } else {
           availableRef.current = null;
           setUpdate({ kind: "idle" });
           if (manual) showToast(t("upToDate"));
         }
       } catch (error) {
-        setUpdate({ kind: "idle" });
-        if (manual) showToast(String(error));
+        // A failed background check leaves the current banner untouched.
+        if (manual) {
+          setUpdate({ kind: "idle" });
+          showToast(String(error));
+        }
+      } finally {
+        updateBusy.current = false;
       }
     },
     [showToast, t],
@@ -915,12 +945,17 @@ export default function App() {
     if (!api.isDesktop) return;
     const found = availableRef.current;
     if (!found) return;
+    if (found.body) {
+      savePendingReleaseNotes({ version: found.version, notes: found.body });
+    }
+    updateInstalling.current = true;
     try {
       setUpdate({ kind: "downloading", version: found.version });
       await found.downloadAndInstall();
       setUpdate({ kind: "ready", version: found.version });
       await relaunch();
     } catch {
+      updateInstalling.current = false;
       setUpdate({ kind: "error", message: t("updateFailed") });
     }
   }, [t]);
@@ -930,11 +965,29 @@ export default function App() {
   }, [language]);
 
   useEffect(() => {
+    if (!boot || releaseNotesVersion.current === boot.version) return;
+    releaseNotesVersion.current = boot.version;
+    setReleaseNotes(takePendingReleaseNotes(boot.version));
+  }, [boot?.version]);
+
+  useEffect(() => {
     if (!boot || !api.isDesktop) return;
-    const timer = window.setTimeout(() => {
-      void checkForUpdates(false);
-    }, 2000);
-    return () => window.clearTimeout(timer);
+    const check = () => void checkForUpdates(false);
+    const initial = window.setTimeout(check, 2000);
+    const interval = window.setInterval(check, UPDATE_CHECK_MS);
+    const onFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - updateCheckedAt.current < UPDATE_FOCUS_MS) return;
+      check();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
   }, [boot, checkForUpdates]);
 
   const commitConnection = useCallback(
@@ -1025,25 +1078,43 @@ export default function App() {
 
   if (boot.connectionBlocked) {
     return (
-      <main className="center">
-        <div className="wizard">
-          <h1>{t("appName")}</h1>
-          <p className="muted">{t("errors.connection_blocked")}</p>
-          <button className="primary" onClick={() => void load()}>{t("retry")}</button>
-        </div>
-      </main>
+      <>
+        <main className="center">
+          <div className="wizard">
+            <h1>{t("appName")}</h1>
+            <p className="muted">{t("errors.connection_blocked")}</p>
+            <button className="primary" onClick={() => void load()}>{t("retry")}</button>
+          </div>
+        </main>
+        {releaseNotes && (
+          <ReleaseNotesDialog
+            release={releaseNotes}
+            t={t}
+            onClose={() => setReleaseNotes(null)}
+          />
+        )}
+      </>
     );
   }
 
   if (wizard) {
     return (
-      <Wizard
-        initialLanguage={language}
-        initialSettings={boot.settings}
-        migration={Boolean(boot.settings.serverUrl) || boot.connectionSuspended}
-        onRetry={boot.connectionSuspended ? () => void load() : undefined}
-        onCommit={commitConnection}
-      />
+      <>
+        <Wizard
+          initialLanguage={language}
+          initialSettings={boot.settings}
+          migration={Boolean(boot.settings.serverUrl) || boot.connectionSuspended}
+          onRetry={boot.connectionSuspended ? () => void load() : undefined}
+          onCommit={commitConnection}
+        />
+        {releaseNotes && (
+          <ReleaseNotesDialog
+            release={releaseNotes}
+            t={t}
+            onClose={() => setReleaseNotes(null)}
+          />
+        )}
+      </>
     );
   }
 
@@ -1067,6 +1138,26 @@ export default function App() {
   })();
   const identity = connectionIdentity(boot);
 
+  const historyList = (
+    <HistoryList
+      key={boot.connectionRevision ?? "no-connection"}
+      entries={history}
+      t={t}
+      onCopy={(entry) => void copyLink(entry)}
+      onDownload={(entry) => void downloadLink(entry)}
+      onDelete={(entry) => void deleteRemote(entry)}
+      onBulkDelete={(entries) => void deleteSelected(entries)}
+      onAddFiles={() => void pickFiles()}
+      onRefresh={() => void refreshHistory(true)}
+      syncing={syncing}
+      logsAvailable={logsAvailable}
+      syncWarning={syncWarning}
+      deleteEnabled={historyDurable && !transitioning}
+      transitioning={transitioning}
+      downloadingId={downloadingId}
+    />
+  );
+
   return (
     <div className="app">
       <header className="topbar">
@@ -1088,6 +1179,15 @@ export default function App() {
             onClick={() => setView("dispatch")}
           >
             {t("dispatchTab")}
+          </button>
+          <button
+            type="button"
+            className="section-tab"
+            aria-current={view === "sent" ? "page" : undefined}
+            disabled={transitioning}
+            onClick={() => setView("sent")}
+          >
+            {t("historyTitle")}
           </button>
           <button
             type="button"
@@ -1118,7 +1218,12 @@ export default function App() {
         status={update}
         t={t}
         onInstall={() => void installUpdate()}
-        onDismiss={() => setUpdate({ kind: "idle" })}
+        onDismiss={() => {
+          if (update.kind === "available") {
+            updateDismissed.current = { version: update.version, at: Date.now() };
+          }
+          setUpdate({ kind: "idle" });
+        }}
       />
 
       <main className="app-main">
@@ -1208,24 +1313,10 @@ export default function App() {
         </div>
       </div>
 
-      <HistoryList
-        key={boot.connectionRevision ?? "no-connection"}
-        entries={history}
-        t={t}
-        onCopy={(entry) => void copyLink(entry)}
-        onDownload={(entry) => void downloadLink(entry)}
-        onDelete={(entry) => void deleteRemote(entry)}
-        onBulkDelete={(entries) => void deleteSelected(entries)}
-        onAddFiles={() => void pickFiles()}
-        onRefresh={() => void refreshHistory(true)}
-        syncing={syncing}
-        logsAvailable={logsAvailable}
-        syncWarning={syncWarning}
-        deleteEnabled={historyDurable && !transitioning}
-        transitioning={transitioning}
-        downloadingId={downloadingId}
-      />
+      {historyList}
       </>
+      ) : view === "sent" ? (
+        <div className="sent-view">{historyList}</div>
       ) : identity ? (
         <FileRequests
           key={boot.connectionRevision ?? "no-connection"}
@@ -1273,6 +1364,14 @@ export default function App() {
           onZip={(name) => void chooseZip(name)}
           onSeparate={chooseSeparate}
           onCancel={cancelArchive}
+        />
+      )}
+
+      {releaseNotes && (
+        <ReleaseNotesDialog
+          release={releaseNotes}
+          t={t}
+          onClose={() => setReleaseNotes(null)}
         />
       )}
 

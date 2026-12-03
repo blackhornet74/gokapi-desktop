@@ -1,7 +1,7 @@
 # Architecture and technical decisions
 
 Status: implemented arbitration plan for the single active connection.
-Last updated: 30 novembre 2026.
+Last updated: 3 dicembre 2026.
 
 The independent reviewer's findings and the point-by-point response are in
 [`REVIEW_RESPONSE.md`](../REVIEW_RESPONSE.md). This document describes the
@@ -189,11 +189,14 @@ asynchronous Tauri dialog (`await window.confirm(...)`).
 
 ### Updates
 
-The updater checks the GitHub Releases endpoint at startup and when requested
-from Settings. The update manifest and artifacts are verified with the minisign
+The updater checks the GitHub Releases endpoint at startup, every six hours
+while the app stays open, when the window returns to the foreground, and when
+requested from Settings. The update manifest and artifacts are verified with the minisign
 public key embedded in `tauri.conf.json`; the manifest supplies the package
-signature but is not itself signed. The private key and password exist only as
-GitHub Actions secrets and are not in the repository.
+signature but is not itself signed. The manifest notes come from the matching
+`CHANGELOG.md` section; the frontend stores them before installing and shows
+them once on the first launch of the new version. The private key and password
+exist only as GitHub Actions secrets and are not in the repository.
 
 ## 5. Data and persistence
 

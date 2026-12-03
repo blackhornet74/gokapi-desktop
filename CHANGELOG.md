@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-12-03
+
+### Added
+
+- A dedicated full-height Sent tab makes the file list easy to browse, while the send dashboard keeps the compact list
+- A "What's new" window after an update shows the changelog of the installed version
+- The release workflow embeds the matching `CHANGELOG.md` section in the update manifest
+- Update checks continue every six hours while the app stays open and repeat when the window returns to the foreground
+- A background update check no longer hides an available update when the network fails
+
 ## [0.1.6] - 2026-12-02
 
 ### Added

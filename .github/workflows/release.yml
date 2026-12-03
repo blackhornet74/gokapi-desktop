@@ -119,6 +119,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build the update manifest from signed assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -208,9 +209,24 @@ jobs:
               if not any(fnmatch.fnmatch(asset, pattern) for asset in assets):
                   sys.exit(f"missing release asset for {label}: {pattern}")
 
+          version = tag.lstrip("v")
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          heading = f"## [{version}]"
+          try:
+              start = next(i for i, line in enumerate(changelog) if line.startswith(heading))
+          except StopIteration:
+              sys.exit(f"missing changelog section: {heading}")
+          end = next(
+              (i for i in range(start + 1, len(changelog)) if changelog[i].startswith("## [")),
+              len(changelog),
+          )
+          notes = "\n".join(changelog[start + 1:end]).strip()
+          if not notes:
+              sys.exit(f"empty changelog section: {heading}")
+
           manifest = {
-              "version": tag.lstrip("v"),
-              "notes": "See CHANGELOG.md",
+              "version": version,
+              "notes": notes,
               "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "platforms": platforms,
           }

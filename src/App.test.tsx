@@ -237,6 +237,19 @@ describe("bootstrap and migration", () => {
     expect(api.syncHistory).toHaveBeenCalledWith(a);
   });
 
+  it("opens the full-height Sent view from its tab", async () => {
+    await mount();
+    expect(container.querySelector(".sent-view")).toBeNull();
+    await click("Sent");
+    const sent = container.querySelector(".sent-view");
+    expect(sent).not.toBeNull();
+    expect(sent?.textContent).toContain("only-a.pdf");
+    expect(container.querySelector(".desk")).toBeNull();
+    await click("Send");
+    expect(container.querySelector(".sent-view")).toBeNull();
+    expect(container.querySelector(".desk")).not.toBeNull();
+  });
+
   it.each(["network", "forbidden"])("preserves settings and autostart, then shows unavailable sync (%s)", async (code) => {
     api.bootstrap.mockResolvedValue(wizard);
     api.syncHistory.mockRejectedValue({ code });
@@ -543,6 +556,82 @@ describe("autostart and updates", () => {
     await click("Check for updates");
     expect(plugin.check).toHaveBeenCalledTimes(1);
     expect(api.saveConnection).not.toHaveBeenCalled();
+  });
+
+  it("arms a periodic update check while the app stays open", async () => {
+    const interval = vi.spyOn(window, "setInterval");
+    plugin.check.mockResolvedValue(null);
+    await mount();
+    expect(interval).toHaveBeenCalledWith(expect.any(Function), 6 * 60 * 60 * 1000);
+  });
+
+  it("rechecks when the window returns and respects a dismissed version", async () => {
+    vi.useFakeTimers();
+    plugin.check.mockResolvedValue({
+      version: "9.9.9",
+      body: "Release notes",
+      downloadAndInstall: vi.fn(),
+      close: vi.fn(),
+    });
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(text()).toContain("Version 9.9.9 is available.");
+    await click("Later");
+    expect(text()).not.toContain("9.9.9");
+
+    vi.useRealTimers();
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const focusedLater = async (minutes: number) => {
+      now += minutes * 60 * 1000;
+      await act(async () => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    };
+    await focusedLater(31);
+    expect(plugin.check).toHaveBeenCalledTimes(2);
+    expect(text()).not.toContain("9.9.9");
+    await focusedLater(7 * 60);
+    expect(plugin.check).toHaveBeenCalledTimes(3);
+    expect(text()).toContain("Version 9.9.9 is available.");
+  });
+});
+
+describe("release notes", () => {
+  it("shows the changelog of the installed version once", async () => {
+    window.localStorage.setItem("gokapi.pendingReleaseNotes", JSON.stringify({
+      version: "0.1.0",
+      notes: "### Added\n\n- Faster downloads\n- New theme",
+    }));
+    await mount();
+    const dialog = container.querySelector("[role=dialog]")!;
+    expect(dialog.textContent).toContain("What's new in version 0.1.0");
+    expect(dialog.textContent).toContain("Faster downloads");
+    expect(dialog.textContent).toContain("New theme");
+    await click("Close", dialog);
+    expect(container.querySelector("[role=dialog]")).toBeNull();
+    expect(window.localStorage.getItem("gokapi.pendingReleaseNotes")).toBeNull();
+  });
+
+  it("remembers the changelog before installing an update", async () => {
+    vi.useFakeTimers();
+    plugin.check.mockResolvedValue({
+      version: "9.9.9",
+      body: "- Faster downloads",
+      downloadAndInstall: vi.fn(),
+      close: vi.fn(),
+    });
+    await mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    await click("Update and restart");
+    expect(JSON.parse(window.localStorage.getItem("gokapi.pendingReleaseNotes")!)).toEqual({
+      version: "9.9.9",
+      notes: "- Faster downloads",
+    });
   });
 });
 
